@@ -1,0 +1,58 @@
+{{define "workout"}}
+<main id="workout">
+    <section class="entry" aria-labelledby="log-heading">
+        <h2 id="log-heading">Log a set</h2>
+        <form action="/sets?weekStarting={{.weekStarting}}" method="post"
+              hx-post="/sets?weekStarting={{.weekStarting}}" hx-target="#workout" hx-swap="outerHTML" hx-disable="find button">
+            <label for="date">Date</label>
+            <input id="date" type="date" name="date" value="{{.form.date}}" required>
+            <label for="exercise">Exercise</label>
+            <input id="exercise" name="exercise" value="{{.form.exercise}}" maxlength="5000" placeholder="e.g. Bench press" required>
+            <div class="pair">
+                <div>
+                    <label for="repetitions">Repetitions</label>
+                    <input id="repetitions" type="number" inputmode="numeric" name="repetitions" min="1" step="1" value="{{.form.repetitions}}" required>
+                </div>
+                <div>
+                    <label for="setType">Set type</label>
+                    <select id="setType" name="setType">
+                        <option value="working" {{if eq .form.setType "working"}}selected{{end}}>Working</option>
+                        <option value="warm-up" {{if eq .form.setType "warm-up"}}selected{{end}}>Warm-up</option>
+                    </select>
+                </div>
+            </div>
+            <button class="log-button" type="submit">Log set</button>
+            {{if .notice}}<p role="status">{{.notice}}</p>{{end}}
+        </form>
+        {{if .error}}<p class="error" role="alert">{{.error}}</p>{{end}}
+    </section>
+
+    <section class="history" aria-labelledby="history-heading">
+        <h2 id="history-heading">Week history</h2>
+        <form class="week-form" action="/" method="get" hx-get="/" hx-include="this" hx-target="#workout" hx-swap="outerHTML" hx-push-url="true">
+            <label for="weekStarting">Week starting</label>
+            <div class="week-inputs">
+                <input id="weekStarting" type="date" name="weekStarting" value="{{.weekStarting}}" min="0001-01-01" step="7" required>
+                <button type="submit">View week</button>
+            </div>
+        </form>
+        <div class="summary">
+            <div>
+                <span class="summary-label" id="total-label">Working sets</span>
+                <p class="range"><time>{{.weekStarting}}</time> – <time>{{.report.sunday}}</time></p>
+            </div>
+            <output aria-labelledby="total-label">{{.report.workingSets}}</output>
+        </div>
+        {{if .report.entries}}
+        <table aria-label="Set history">
+            <thead><tr><th scope="col">Date</th><th scope="col">Exercise</th><th scope="col">Repetitions</th><th scope="col">Set type</th></tr></thead>
+            <tbody>
+                {{range .report.entries}}
+                <tr><td><time>{{.date}}</time></td><td>{{.exercise}}</td><td>{{.repetitions}}</td><td class="set-type">{{.setType}}</td></tr>
+                {{end}}
+            </tbody>
+        </table>
+        {{else}}<p class="empty">No sets logged this week.</p>{{end}}
+    </section>
+</main>
+{{end}}

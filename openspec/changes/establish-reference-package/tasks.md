@@ -5,7 +5,7 @@ The commands below are deliverables of the implementation tasks. Both assignment
 ## 1. Reference package
 
 - [x] 1.1 Build the package, migrations, launch entry point, and readiness route. Start it with the documented port and disposable data directory and check `curl -fsS http://127.0.0.1:<port>/healthz`.
-- [ ] 1.2 Implement logging and history in the web form and expose the weekly total through the UI and MCP. Exercise the mixed-set scenario through both surfaces and smoke-test a restart.
+- [x] 1.2 Implement logging and history in the web form and expose the weekly total through the UI and MCP. Exercise the mixed-set scenario through both surfaces and smoke-test a restart.
 
 ## 2. Independent acceptance runner
 

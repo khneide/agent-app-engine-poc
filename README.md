@@ -2,7 +2,7 @@
 
 A service an expert agent can use to build a durable app for a user. The consuming agent decides when an app would help and describes the behavior it needs. The build service turns that specification into an independently runnable PocketBase + HTMX app. A user can open the app directly, and an authorized client can call the operations the app exposes.
 
-This workspace contains the specifications for a local proof of concept and the first runnable part of the workout reference package. The first experiment starts with a hand-authored OpenSpec. It succeeds when the builder can produce a working package, then revise it while preserving records entered under the first revision.
+This workspace contains the specifications for a local proof of concept and a runnable workout reference package. The first experiment starts with a hand-authored OpenSpec. It succeeds when the builder can produce a working package, then revise it while preserving records entered under the first revision.
 
 ## Project guide
 
@@ -24,18 +24,29 @@ package="$PWD/examples/workout-tracker/reference"
 "$package/prepare"
 ```
 
-Start the app on an available loopback port with a disposable data directory. The launcher runs in the foreground. This example backgrounds it so the same shell can check readiness and stop the process.
+Start the app on an available loopback port with a disposable data directory. The launcher runs in the foreground. This example backgrounds it so the same shell can check readiness and later stop the process.
 
 ```sh
 data_dir="$(mktemp -d "${TMPDIR:-/tmp}/workout-data.XXXXXX")"
 "$package/start" --port 8090 --data-dir "$data_dir" &
 app_pid=$!
 curl -fsS --retry 29 --retry-delay 1 --retry-connrefused --retry-max-time 30 http://127.0.0.1:8090/healthz
+```
+
+A successful check returns HTTP 200 with `{"status":"ok"}` after the workout collection migration has run. Startup errors appear in the launching terminal.
+
+Open the [workout tracker](http://127.0.0.1:8090/) and log a squat working set, a row working set, and a squat warm-up on 2026-12-01. Under **Week starting**, select 2026-11-30 and choose **View week**. The history shows three rows and **Working sets** shows 2. Select 2026-12-07 to see an empty history and a count of 0.
+
+Connect a Streamable HTTP MCP client to `http://127.0.0.1:8090/mcp`. Initialize the connection, discover `weeklyTotals`, then call it with `{"weekStarting":"2026-11-30"}`. Its `structuredContent` is `{"workingSets":2}`. The operation accepts a Monday calendar date. [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+Stop the package before starting it again on the same port.
+
+```sh
 kill -TERM "$app_pid"
 wait "$app_pid"
 ```
 
-A successful check returns HTTP 200 with `{"status":"ok"}` after the workout collection migration has run. Startup errors appear in the launching terminal. Repeat the launch with the same absolute data directory to reopen the database. Milestone task 1.2 adds the workout form and MCP operation.
+Repeat the start and readiness commands with the same `data_dir` to reopen the database. The three sets and both weekly totals persist.
 
 ## Validate the specifications
 
