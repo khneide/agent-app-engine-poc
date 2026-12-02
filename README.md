@@ -125,6 +125,7 @@ With the OpenSpec CLI on your path, run these commands from the repository root.
 openspec validate app-build --type spec --strict --no-interactive
 openspec validate establish-reference-package --type change --strict --no-interactive
 openspec validate prove-package-lifecycle --type change --strict --no-interactive
+openspec validate generate-app-package --type change --strict --no-interactive
 (cd examples/workout-tracker && openspec validate workout-tracking --type spec --strict --no-interactive)
 ```
 

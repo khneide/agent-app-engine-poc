@@ -16,6 +16,7 @@
 
 ## Proposed implementation choices
 
+- For milestone 3, keep the live model configurable and start with two repairs after the initial candidate. Use fixed builder outputs to test the limit repeatably and a separate live run to test whether the workout spec produces a passing package. [Generation design](../openspec/changes/generate-app-package/design.md)
 - Use one Mastra build workflow and one builder agent for the planning, implementation, and repair stages. Keep OpenSpec validation, package startup, and test execution in ordinary code. The workflow is an implementation choice to evaluate during milestone 3. [Mastra workflows](https://mastra.ai/docs/workflows/overview)
 - Start with a hand-authored acceptance runner and a known-good reference app. Keep verification independent of code generation. Automatic conversion of arbitrary scenarios into executable checks is a separate experiment.
 - Reuse the same checked package for preview and deployment, with a disposable data directory for the preview. The client decides when a user sees a preview and when to deploy.
