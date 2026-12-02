@@ -1,0 +1,56 @@
+# App Build Specification
+
+## Purpose
+
+Define how the local engine accepts a client's behavior specification, builds and checks a package, and deploys a tested revision with durable application data.
+
+## Requirements
+
+### Requirement: Validate build input
+The service SHALL validate the submitted app specification in strict OpenSpec mode before invoking a model. It SHALL return actionable validation diagnostics for invalid input and preserve the accepted specification for each valid build.
+
+#### Scenario: Reject a document with an invalid requirement structure
+- **GIVEN** the submitted document fails strict OpenSpec validation
+- **WHEN** the caller requests a build
+- **THEN** the service returns the validator's diagnostics
+- **AND** no model work is queued
+
+### Requirement: Verify a candidate before publishing
+The service SHALL check the candidate package against the build's acceptance checks using disposable data. A passing result SHALL identify the tested package revision and its results. A failed build SHALL return diagnostics.
+
+#### Scenario: A successful build identifies the tested package
+- **WHEN** all acceptance checks pass against a running candidate
+- **THEN** the caller receives a revision identifier and the results for that build
+
+#### Scenario: Implementation tasks finish but acceptance fails
+- **GIVEN** the candidate returns a different result than an acceptance check expects
+- **WHEN** the repair budget is exhausted
+- **THEN** the caller receives the failing check and its diagnostic
+- **AND** the failed candidate is ineligible for deployment
+
+### Requirement: Deploy a tested revision independently
+The service SHALL deploy a passing revision's exact package with a data directory specific to the target app. A new app SHALL start without user records. Reapplying a revision to the same app SHALL preserve its records.
+
+#### Scenario: Deploy after a verification run
+- **GIVEN** the acceptance runner has created test records in its disposable environment
+- **WHEN** the caller deploys the tested revision to a new app
+- **THEN** the app starts with its declared surfaces and no test records
+- **AND** deploying the revision requires no model call
+
+#### Scenario: Repeat deployment to a used app
+- **GIVEN** the user has created one record in a deployed app
+- **WHEN** the caller deploys the same revision to that app again
+- **THEN** the original record is available exactly once
+
+### Requirement: Update an existing deployment
+The service SHALL check the expected base revision before applying an update and preserve existing app records through compatible updates. A change that requires transforming stored records SHALL specify how those records will be migrated.
+
+#### Scenario: Updated behavior runs over earlier data
+- **GIVEN** a user has entered data under the current revision
+- **WHEN** a compatible update based on that revision is deployed
+- **THEN** the new behavior is available against the previously entered records
+
+#### Scenario: A newer revision is already live
+- **GIVEN** the deployed revision has changed since a caller prepared an update
+- **WHEN** the caller requests deployment using the stale base revision
+- **THEN** the service reports a conflict and the newer revision continues serving the app
