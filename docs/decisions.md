@@ -15,6 +15,7 @@
 
 ## Proposed implementation choices
 
+- For milestone 2, use a caller-selected local filesystem store for build evidence, tested packages, and per-app data. This lets a fresh process retrieve a build and redeploy it using only local state. The [lifecycle design](../openspec/changes/prove-package-lifecycle/design.md) describes how the exit check exercises that choice.
 - Use one Mastra build workflow and one builder agent for the planning, implementation, and repair stages. Keep OpenSpec validation, package startup, and test execution in ordinary code. The workflow is an implementation choice to evaluate during milestone 3. [Mastra workflows](https://mastra.ai/docs/workflows/overview)
 - Start with a hand-authored acceptance runner and a known-good reference app. Keep verification independent of code generation. Automatic conversion of arbitrary scenarios into executable checks is a separate experiment.
 - Reuse the same checked package for preview and deployment, with a disposable data directory for the preview. The client decides when a user sees a preview and when to deploy.
