@@ -2,7 +2,7 @@
 
 A service an expert agent can use to build a durable app for a user. The consuming agent decides when an app would help and describes the behavior it needs. The build service turns that specification into an independently runnable PocketBase + HTMX app. A user can open the app directly, and an authorized client can call the operations the app exposes.
 
-This workspace contains the specifications for a local proof of concept and a runnable workout reference package. The first experiment starts with a hand-authored OpenSpec. It succeeds when the builder can produce a working package, then revise it while preserving records entered under the first revision.
+Milestone 1 is complete. The hand-built workout reference passed the independent browser and MCP checks from a clean checkout. When a copy counted a warm-up as a working set, the runner reported 3 against an expected 2. Later milestones test whether a builder can generate and revise an app from a client’s OpenSpec while preserving existing records. [Clean-checkout results](openspec/changes/establish-reference-package/evidence.md#clean-checkout) · [Warm-up defect results](openspec/changes/establish-reference-package/evidence.md#warm-up-counting-defect)
 
 ## Project guide
 
@@ -17,14 +17,14 @@ This workspace contains the specifications for a local proof of concept and a ru
 
 ## Run the workout reference package
 
-Preparation requires Python 3.8+, curl, and access to GitHub. The script selects the macOS or Linux archive for ARM64 or x86-64, verifies both downloads against pinned SHA-256 digests, and installs PocketBase 0.40.6 and HTMX 4.0.2 inside the package. Run it once from a fresh checkout. [PocketBase release](https://github.com/pocketbase/pocketbase/releases/tag/v0.40.6) · [HTMX release](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
+From the repository root, prepare the package with Python 3.8+, curl, and access to GitHub. The script selects the macOS or Linux archive for ARM64 or x86-64 and verifies both downloads against pinned SHA-256 digests. [PocketBase release](https://github.com/pocketbase/pocketbase/releases/tag/v0.40.6) · [HTMX release](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
 
 ```sh
 package="$PWD/examples/workout-tracker/reference"
 "$package/prepare"
 ```
 
-Start the app on an available loopback port with a disposable data directory. The launcher runs in the foreground. This example backgrounds it so the same shell can check readiness and later stop the process.
+Once preparation prints `Prepared PocketBase 0.40.6 and HTMX 4.0.2` with your platform, start the app with an empty data directory. Use the same shell and make sure loopback port 8090 is free.
 
 ```sh
 data_dir="$(mktemp -d "${TMPDIR:-/tmp}/workout-data.XXXXXX")"
@@ -56,7 +56,7 @@ The independent runner needs Node.js 20.3+ with npm on macOS or Linux, a prepare
 (cd acceptance/workout-tracker && npm ci && npx playwright install --only-shell chromium)
 ```
 
-On Linux, Playwright can install missing system libraries with `npx playwright install-deps chromium`. If Google Chrome is already installed, you can skip the Chromium download and run the check with `WORKOUT_BROWSER_CHANNEL=chrome`.
+On Linux, run `(cd acceptance/workout-tracker && npx playwright install-deps chromium)` if Playwright reports missing system libraries. If Google Chrome is already installed, you can skip the Chromium download and run the check with `WORKOUT_BROWSER_CHANNEL=chrome`.
 
 Pass the directory containing the candidate's `start` executable. An absolute path can point outside this checkout.
 
@@ -72,7 +72,7 @@ Run the lifecycle regression checks with `node --test acceptance/workout-tracker
 
 ## Validate the specifications
 
-From the project root, run these checks with the OpenSpec CLI:
+With the OpenSpec CLI on your path, run these commands from the repository root. Each prints the name of the validated spec or change and exits zero on success.
 
 ```sh
 openspec validate app-build --type spec --strict --no-interactive
