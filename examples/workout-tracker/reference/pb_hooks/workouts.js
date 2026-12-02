@@ -28,6 +28,13 @@ function setError(form) {
         return "Enter a positive whole number of repetitions.";
     }
     if (form.setType !== "warm-up" && form.setType !== "working") return "Choose working or warm-up for the set type.";
+    if (form.weight !== "") {
+        const weight = Number(form.weight);
+        if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(form.weight) || !Number.isFinite(weight) || weight < 0) {
+            return "Enter a weight of zero or more.";
+        }
+        if (form.weightUnit !== "lb" && form.weightUnit !== "kg") return "Choose lb or kg for the weight.";
+    }
     return "";
 }
 
@@ -37,6 +44,10 @@ function saveSet(app, form) {
     record.set("exercise", form.exercise);
     record.set("repetitions", Number(form.repetitions));
     record.set("set_type", form.setType);
+    if (form.weight !== "") {
+        record.set("weight", Number(form.weight));
+        record.set("weight_unit", form.weightUnit);
+    }
     app.save(record);
 }
 
@@ -46,12 +57,17 @@ function weeklyReport(app, monday) {
         start: monday + " 00:00:00.000Z",
         end: sunday + " 23:59:59.999Z",
     });
-    const entries = records.map(record => ({
-        date: record.getString("date").slice(0, 10),
-        exercise: record.getString("exercise"),
-        repetitions: record.getInt("repetitions"),
-        setType: record.getString("set_type"),
-    }));
+    const entries = records.map(record => {
+        // PocketBase number fields default to zero. The unit marks an entered weight.
+        const weightUnit = record.getString("weight_unit");
+        return {
+            date: record.getString("date").slice(0, 10),
+            exercise: record.getString("exercise"),
+            repetitions: record.getInt("repetitions"),
+            setType: record.getString("set_type"),
+            weight: weightUnit ? `${record.getFloat("weight")} ${weightUnit}` : "",
+        };
+    });
     return { entries, sunday, workingSets: entries.filter(entry => entry.setType === "working").length };
 }
 

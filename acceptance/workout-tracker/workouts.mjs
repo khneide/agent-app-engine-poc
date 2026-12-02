@@ -8,13 +8,13 @@ import { withScenario } from "./lifecycle.mjs";
 const week = "2026-11-30";
 const nextWeek = "2026-12-07";
 const date = "2026-12-01";
-const bench = [[date, "bench press", "8", "working"]];
+const bench = [[date, "bench press", "8", "working", "135.5 lb"]];
 const mixed = [
-  [date, "squat", "5", "working"],
-  [date, "row", "10", "working"],
-  [date, "squat", "12", "warm-up"],
+  [date, "squat", "5", "working", "60 kg"],
+  [date, "row", "10", "working", "—"],
+  [date, "squat", "12", "warm-up", "0 kg"],
 ];
-const fields = ["Date", "Exercise", "Repetitions", "Set type"];
+const fields = ["Date", "Exercise", "Repetitions", "Set type", "Weight"];
 const timeout = 5000;
 
 async function inBrowser(baseURL, phase, exercise) {
@@ -89,13 +89,17 @@ async function expectHistory(page, monday, sets) {
 async function logSets(page, sets) {
   await viewWeek(page, week);
   const submitted = [];
-  for (const [day, exercise, repetitions, type] of sets) {
+  for (const entry of sets) {
+    const [day, exercise, repetitions, type, weight] = entry;
     await page.getByLabel("Date", { exact: true }).fill(day);
     await page.getByLabel("Exercise", { exact: true }).fill(exercise);
     await page.getByLabel("Repetitions", { exact: true }).fill(repetitions);
     await page.getByLabel("Set type", { exact: true }).selectOption({ label: type === "working" ? "Working" : "Warm-up" });
+    const [amount, unit] = weight.split(" ");
+    await page.getByLabel("Weight", { exact: true }).fill(unit ? amount : "");
+    if (unit) await page.getByLabel("Weight unit", { exact: true }).selectOption({ label: unit });
     await page.getByRole("button", { name: "Log set", exact: true }).click();
-    submitted.push([day, exercise, repetitions, type]);
+    submitted.push(entry);
     await expectHistory(page, week, submitted);
   }
 }

@@ -37,6 +37,8 @@ A successful check returns HTTP 200 with `{"status":"ok"}` after the workout col
 
 Open the [workout tracker](http://127.0.0.1:8090/) and log a squat working set, a row working set, and a squat warm-up on 2026-12-01. Under **Week starting**, select 2026-11-30 and choose **View week**. The history shows three rows and **Working sets** shows 2. Select 2026-12-07 to see an empty history and a count of 0.
 
+Enter a weight for any set and choose **lb** or **kg**. Leave the field blank when you only want to record repetitions. History shows a dash for sets without a recorded weight, including sets saved before weight tracking was added.
+
 Connect a Streamable HTTP MCP client to `http://127.0.0.1:8090/mcp`. Initialize the connection, discover `weeklyTotals`, then call it with `{"weekStarting":"2026-11-30"}`. Its `structuredContent` is `{"workingSets":2}`. The operation accepts a Monday calendar date. [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
 Stop the package before starting it again on the same port.
@@ -46,7 +48,7 @@ kill -TERM "$app_pid"
 wait "$app_pid"
 ```
 
-Repeat the start and readiness commands with the same `data_dir` to reopen the database. The three sets and both weekly totals persist.
+Repeat the start and readiness commands with the same `data_dir` to reopen the database. The three sets, their weights, and both weekly totals persist.
 
 ## Check a workout package
 

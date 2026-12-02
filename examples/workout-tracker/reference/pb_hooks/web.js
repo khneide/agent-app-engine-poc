@@ -6,6 +6,10 @@ function today() {
     return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
+function emptyForm(date, setType = "working", weightUnit = "lb") {
+    return { date, exercise: "", repetitions: "", setType, weight: "", weightUnit };
+}
+
 function render(event, weekStarting, form, error = "", notice = "") {
     const partial = event.request.header.get("HX-Request") === "true";
     const report = workouts.weeklyReport(event.app, weekStarting);
@@ -23,7 +27,7 @@ function showWeek(event) {
     const selected = event.request.url.query().get("weekStarting") || currentWeek;
     const valid = workouts.isMonday(selected);
     const weekStarting = valid ? selected : currentWeek;
-    const form = { date: weekStarting === currentWeek ? date : weekStarting, exercise: "", repetitions: "", setType: "working" };
+    const form = emptyForm(weekStarting === currentWeek ? date : weekStarting);
     return render(event, weekStarting, form, valid ? "" : "Choose a Monday for the start of the week.");
 }
 
@@ -33,6 +37,8 @@ function logSet(event) {
         exercise: event.request.postFormValue("exercise").trim(),
         repetitions: event.request.postFormValue("repetitions"),
         setType: event.request.postFormValue("setType"),
+        weight: event.request.postFormValue("weight").trim(),
+        weightUnit: event.request.postFormValue("weightUnit"),
     };
     const error = workouts.setError(form);
     if (error) {
@@ -45,7 +51,7 @@ function logSet(event) {
     const location = "/?weekStarting=" + weekStarting;
     if (event.request.header.get("HX-Request") !== "true") return event.redirect(303, location);
     event.response.header().set("HX-Replace-Url", location);
-    return render(event, weekStarting, { date: form.date, exercise: "", repetitions: "", setType: form.setType }, "", "Set logged.");
+    return render(event, weekStarting, emptyForm(form.date, form.setType, form.weightUnit === "kg" ? "kg" : "lb"), "", "Set logged.");
 }
 
 module.exports = { showWeek, logSet };

@@ -21,6 +21,19 @@
                     </select>
                 </div>
             </div>
+            <div class="pair">
+                <div>
+                    <label for="weight">Weight</label>
+                    <input id="weight" type="number" name="weight" min="0" step="any" inputmode="decimal" value="{{.form.weight}}" placeholder="Optional">
+                </div>
+                <div>
+                    <label for="weightUnit">Weight unit</label>
+                    <select id="weightUnit" name="weightUnit">
+                        <option value="lb" {{if eq .form.weightUnit "lb"}}selected{{end}}>lb</option>
+                        <option value="kg" {{if eq .form.weightUnit "kg"}}selected{{end}}>kg</option>
+                    </select>
+                </div>
+            </div>
             <button class="log-button" type="submit">Log set</button>
             {{if .notice}}<p role="status">{{.notice}}</p>{{end}}
         </form>
@@ -45,10 +58,24 @@
         </div>
         {{if .report.entries}}
         <table aria-label="Set history">
-            <thead><tr><th scope="col">Date</th><th scope="col">Exercise</th><th scope="col">Repetitions</th><th scope="col">Set type</th></tr></thead>
+            <thead>
+                <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Exercise</th>
+                    <th scope="col">Repetitions</th>
+                    <th scope="col">Set type</th>
+                    <th scope="col">Weight</th>
+                </tr>
+            </thead>
             <tbody>
                 {{range .report.entries}}
-                <tr><td><time>{{.date}}</time></td><td>{{.exercise}}</td><td>{{.repetitions}}</td><td class="set-type">{{.setType}}</td></tr>
+                <tr>
+                    <td><time>{{.date}}</time></td>
+                    <td>{{.exercise}}</td>
+                    <td>{{.repetitions}}</td>
+                    <td class="set-type">{{.setType}}</td>
+                    <td>{{if .weight}}{{.weight}}{{else}}—{{end}}</td>
+                </tr>
                 {{end}}
             </tbody>
         </table>
