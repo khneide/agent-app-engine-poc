@@ -48,6 +48,18 @@ wait "$app_pid"
 
 Repeat the start and readiness commands with the same `data_dir` to reopen the database. The three sets and both weekly totals persist.
 
+## Check a workout package
+
+With Node.js 20.3+ on macOS or Linux and a prepared package, run the independent lifecycle check from the repository root. It needs an available loopback port and writable temporary storage.
+
+```sh
+acceptance/workout-tracker/check --package "$PWD/examples/workout-tracker/reference"
+```
+
+The command starts the supplied package, waits up to 30 seconds for HTTP 200 from `/healthz`, sends SIGTERM, then starts it again with the same temporary data directory. It stops the package and removes that directory on completion. A successful run prints `PASS Package starts and restarts (launcher)` and exits zero. A failure exits nonzero and reports the scenario, surface, expected result, and observation. Launcher errors include the tail of package output when available.
+
+Run the lifecycle regression checks with `node --test acceptance/workout-tracker/lifecycle.test.mjs`. They exercise data reuse, scenario isolation, and shutdown after errors using disposable launchers. The hanging launcher takes about 35 seconds to reach its readiness and shutdown deadlines.
+
 ## Validate the specifications
 
 From the project root, run these checks with the OpenSpec CLI:
