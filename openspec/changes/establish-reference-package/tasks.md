@@ -14,5 +14,5 @@ The commands below are deliverables of the implementation tasks. Both assignment
 
 ## 3. Integration and exit evidence
 
-- [ ] 3.1 Run the acceptance command against the reference package, a disposable copy with the warm-up counting defect, and the original package again. Capture pass, specific assertion failure, and pass.
+- [x] 3.1 Run the acceptance command against the reference package, a disposable copy with the warm-up counting defect, and the original package again. Capture pass, specific assertion failure, and pass. [Observed results and reproduction](evidence.md)
 - [ ] 3.2 Add verified preparation, launch, and acceptance commands to the root README. Run them from a clean workspace and report the results alongside strict validation of the engine and example specs.
