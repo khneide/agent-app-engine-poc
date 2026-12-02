@@ -72,6 +72,49 @@ A successful run prints four `PASS` lines covering the launcher, the persisted b
 
 Run the lifecycle regression checks with `node --test acceptance/workout-tracker/lifecycle.test.mjs`. They exercise data reuse, scenario isolation, and shutdown after errors using disposable launchers. The hanging launcher takes about 35 seconds to reach its readiness and shutdown deadlines.
 
+## Build and deploy a tested revision
+
+Prepare the workout reference and install the runner dependencies as described above. The local engine also needs `openspec` on your `PATH`, writable temporary storage, and a free loopback port. Use Node.js 20.3+ and a version of Node.js supported by your OpenSpec CLI. This milestone uses a prepared package and a trusted, independently supplied acceptance runner. It needs no model credentials.
+
+From the repository root, keep the same `state_dir` for build, inspection, and deployment. The prepared package must contain an executable `start` launcher and its runtime assets. Use regular files and directories inside the package. The snapshot excludes the root `pb_data` directory. The runner has its own disposable app data.
+
+```sh
+state_dir="$(mktemp -d "${TMPDIR:-/tmp}/app-engine.XXXXXX")"
+spec="$PWD/examples/workout-tracker/openspec/specs/workout-tracking/spec.md"
+build_result="$(node engine/cli.mjs build --state-dir "$state_dir" --spec "$spec" \
+  --package "$PWD/examples/workout-tracker/reference" \
+  --runner "$PWD/acceptance/workout-tracker/check")"
+printf '%s\n' "$build_result"
+```
+
+A passing build exits zero and returns JSON with `status: "passed"`, a `buildId`, a `revisionId`, a package digest, and the runner's `verification` result. The result includes the runner exit code and captured stdout and stderr. Invalid input exits 1 with `status: "invalid"` and strict OpenSpec diagnostics before a build is created. A failed build exits 1 with `status: "failed"`, its `buildId`, and failure details. Only a passing build has a `revisionId`.
+
+Inspect an accepted build by its ID from any later invocation. Use the failed build's ID to retrieve the same diagnostic, including the scenario and expected and observed results for an assertion failure or available launcher output for startup failures. With `--spec`, the command writes the exact bytes accepted at submission to stdout.
+
+```sh
+build_id="$(node -p 'JSON.parse(process.argv[1]).buildId' "$build_result")"
+node engine/cli.mjs inspect --state-dir "$state_dir" --build "$build_id"
+node engine/cli.mjs inspect --state-dir "$state_dir" --build "$build_id" --spec
+```
+
+After a successful build, deploy its tested revision. The engine checks the stored package digest before startup. Deployment uses the stored snapshot and can proceed after the original candidate is removed. App IDs have up to 255 lowercase ASCII letters, digits, hyphens, or underscores and begin with a letter or digit.
+
+```sh
+revision_id="$(node -p 'JSON.parse(process.argv[1]).revisionId' "$build_result")"
+node engine/cli.mjs deploy --state-dir "$state_dir" --revision "$revision_id" \
+  --app workout-demo --port 8090
+```
+
+The command runs in the foreground and prints JSON with `status: "ready"`, `appId`, `revisionId`, and `baseURL` after `/healthz` returns HTTP 200. It exits 1 with a diagnostic on startup failure or if the revision cannot be deployed. Open the reported URL. The workout history starts empty, including the week of 2026-11-30 used during verification. Log a set for 2026-12-01 and stop the deployment with Ctrl-C or SIGTERM. Run the same deployment command again and select the same week. Its history contains the set exactly once. After stopping this deployment, use `--app second-workout` to start a separate empty app with the same revision. A forced kill of the controller can leave the app's `.running` guard in the state directory.
+
+Run the package lifecycle checks from the repository root after preparing the package and installing the runner.
+
+```sh
+node --test engine/*.test.mjs acceptance/workout-tracker/*.test.mjs
+```
+
+The checks exercise strict submission validation, retained build evidence, the independent runner, and deployment across fresh CLI invocations. The workout checks include the known warm-up defect, a failed launcher, a first deployment after candidate removal, and record retention and isolation across app IDs.
+
 ## Validate the specifications
 
 With the OpenSpec CLI on your path, run these commands from the repository root. Each prints the name of the validated spec or change and exits zero on success.

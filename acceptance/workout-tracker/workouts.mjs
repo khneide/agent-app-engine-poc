@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { withScenario } from "./lifecycle.mjs";
 
-const week = "2026-11-30";
+export const week = "2026-11-30";
 const nextWeek = "2026-12-07";
 const date = "2026-12-01";
 const bench = [[date, "bench press", "8", "working", "135.5 lb"]];
@@ -17,7 +17,7 @@ const mixed = [
 const fields = ["Date", "Exercise", "Repetitions", "Set type", "Weight"];
 const timeout = 5000;
 
-async function inBrowser(baseURL, phase, exercise) {
+export async function inBrowser(baseURL, phase, exercise) {
   let browser;
   try {
     browser = await chromium.launch({ channel: process.env.WORKOUT_BROWSER_CHANNEL, timeout: 15_000 });
@@ -35,7 +35,7 @@ async function inBrowser(baseURL, phase, exercise) {
   }
 }
 
-async function viewWeek(page, monday) {
+export async function viewWeek(page, monday) {
   const selector = page.getByLabel("Week starting", { exact: true });
   const selectedDate = page.getByText(monday).first();
   if (await selector.inputValue() !== monday || !await selectedDate.isVisible()) {
@@ -82,11 +82,11 @@ async function visibleHistory(page) {
   return sortRows(values);
 }
 
-async function expectHistory(page, monday, sets) {
+export async function expectHistory(page, monday, sets) {
   await expectVisible(`history for ${monday} (${fields.join(", ")})`, sortRows(sets), () => visibleHistory(page));
 }
 
-async function logSets(page, sets) {
+export async function logSets(page, sets) {
   await viewWeek(page, week);
   const submitted = [];
   for (const entry of sets) {
@@ -104,7 +104,7 @@ async function logSets(page, sets) {
   }
 }
 
-async function expectBrowserTotal(page, monday, count) {
+export async function expectBrowserTotal(page, monday, count) {
   const total = page.getByRole("status", { name: "Working sets", exact: true });
   await expectVisible(`Working sets for ${monday} to be`, String(count), async () => {
     if (!await total.isVisible()) return "no visible Working sets status";
@@ -112,7 +112,7 @@ async function expectBrowserTotal(page, monday, count) {
   });
 }
 
-async function expectMcpTotal(baseURL, monday, count, phase) {
+export async function expectMcpTotal(baseURL, monday, count, phase) {
   const deadline = AbortSignal.timeout(timeout);
   const transport = new StreamableHTTPClientTransport(new URL("/mcp", baseURL), {
     fetch: (url, init) => fetch(url, {

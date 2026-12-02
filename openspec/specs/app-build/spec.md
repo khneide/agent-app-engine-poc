@@ -13,6 +13,7 @@ The service SHALL validate the submitted app specification in strict OpenSpec mo
 - **GIVEN** the submitted document fails strict OpenSpec validation
 - **WHEN** the caller requests a build
 - **THEN** the service returns the validator's diagnostics
+- **AND** the service rejects the submission before accessing the candidate or recording a build
 - **AND** no model work is queued
 
 ### Requirement: Verify a candidate before publishing
@@ -21,6 +22,12 @@ The service SHALL check the candidate package against the build's acceptance che
 #### Scenario: A successful build identifies the tested package
 - **WHEN** all acceptance checks pass against a running candidate
 - **THEN** the caller receives a revision identifier and the results for that build
+- **AND** that revision identifies the stored package exercised by the acceptance runner
+
+#### Scenario: The stored snapshot changes during verification
+- **GIVEN** the snapshot's contents change while the acceptance runner is exercising it
+- **WHEN** the runner reports success
+- **THEN** the service records the change as a failed build and publishes no revision
 
 #### Scenario: Implementation tasks finish but acceptance fails
 - **GIVEN** the candidate returns a different result than an acceptance check expects
@@ -41,6 +48,11 @@ The service SHALL deploy a passing revision's exact package with a data director
 - **GIVEN** the user has created one record in a deployed app
 - **WHEN** the caller deploys the same revision to that app again
 - **THEN** the original record is available exactly once
+
+#### Scenario: The stored package differs from the tested revision
+- **GIVEN** a stored package has changed after verification
+- **WHEN** the caller requests deployment of its revision
+- **THEN** the service rejects the revision before starting the package
 
 ### Requirement: Update an existing deployment
 The service SHALL check the expected base revision before applying an update and preserve existing app records through compatible updates. A change that requires transforming stored records SHALL specify how those records will be migrated.
