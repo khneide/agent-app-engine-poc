@@ -2,7 +2,9 @@
 
 A service an expert agent can use to build a durable app for a user. The consuming agent decides when an app would help and describes the behavior it needs. The build service turns that specification into an independently runnable PocketBase + HTMX app. A user can open the app directly, and an authorized client can call the operations the app exposes.
 
-Milestone 1 is complete. The hand-built workout reference passed the independent browser and MCP checks from a clean checkout. When a copy counted a warm-up as a working set, the runner reported 3 against an expected 2. Later milestones test whether a builder can generate and revise an app from a client’s OpenSpec while preserving existing records. [Clean-checkout results](openspec/changes/establish-reference-package/evidence.md#clean-checkout) · [Warm-up defect results](openspec/changes/establish-reference-package/evidence.md#warm-up-counting-defect)
+Milestone 1 established the hand-built workout reference and independent browser and MCP checks. When a copy counted a warm-up as a working set, the runner reported 3 against an expected 2. [Reference clean-checkout results](openspec/changes/establish-reference-package/evidence.md#clean-checkout) · [Warm-up defect results](openspec/changes/establish-reference-package/evidence.md#warm-up-counting-defect)
+
+Milestone 2 proved the local package lifecycle. The engine validates a submitted OpenSpec, verifies a prepared package, and deploys the tested revision with durable data for each app. Later milestones test generating packages and revising them over existing records. [Lifecycle clean-checkout results](openspec/changes/prove-package-lifecycle/evidence.md)
 
 ## Project guide
 
@@ -97,7 +99,7 @@ node engine/cli.mjs inspect --state-dir "$state_dir" --build "$build_id"
 node engine/cli.mjs inspect --state-dir "$state_dir" --build "$build_id" --spec
 ```
 
-After a successful build, deploy its tested revision. The engine checks the stored package digest before startup. Deployment uses the stored snapshot and can proceed after the original candidate is removed. App IDs have up to 255 lowercase ASCII letters, digits, hyphens, or underscores and begin with a letter or digit.
+After a successful build, deploy its tested revision. The engine checks the stored package digest before startup. Deployment uses the stored snapshot and can proceed after the original candidate is removed. App IDs have up to 255 lowercase ASCII letters, digits, hyphens, or underscores and begin with a letter or digit. Substitute a free loopback port if 8090 is in use.
 
 ```sh
 revision_id="$(node -p 'JSON.parse(process.argv[1]).revisionId' "$build_result")"

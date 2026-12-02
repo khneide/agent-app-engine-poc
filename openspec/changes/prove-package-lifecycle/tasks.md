@@ -19,5 +19,5 @@
 
 ## 4. Reproduce the milestone
 
-- [ ] 4.1 Document prerequisites, invocation, expected output, and failure inspection for the local commands in the README. Run the lifecycle through its normal entry point from a clean checkout with the real reference package and runner. Record the revision and observed pass, failure, and redeployment results.
-- [ ] 4.2 Run the README strict validation commands and the milestone checks. Record any unverified behavior alongside the exit evidence.
+- [x] 4.1 Document prerequisites, invocation, expected output, and failure inspection for the local commands in the README. Run the lifecycle through its normal entry point from a clean checkout with the real reference package and runner. Record the revision and observed pass, failure, and redeployment results. [Clean-checkout evidence](evidence.md)
+- [x] 4.2 Run the README strict validation commands and the milestone checks. Record any unverified behavior alongside the exit evidence. [Validation results](evidence.md)
