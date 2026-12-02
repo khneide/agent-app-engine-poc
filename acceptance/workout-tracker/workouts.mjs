@@ -1,0 +1,192 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { chromium } from "playwright";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { withScenario } from "./lifecycle.mjs";
+
+const week = "2026-11-30";
+const nextWeek = "2026-12-07";
+const date = "2026-12-01";
+const bench = [[date, "bench press", "8", "working"]];
+const mixed = [
+  [date, "squat", "5", "working"],
+  [date, "row", "10", "working"],
+  [date, "squat", "12", "warm-up"],
+];
+const fields = ["Date", "Exercise", "Repetitions", "Set type"];
+const timeout = 5000;
+
+async function inBrowser(baseURL, phase, exercise) {
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: process.env.WORKOUT_BROWSER_CHANNEL, timeout: 15_000 });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(timeout);
+    await page.goto(baseURL);
+    await exercise(page);
+  } catch (error) {
+    const diagnostic = error instanceof ObservationMismatch
+      ? error.message
+      : `expected to open and use the workout form and history, observed ${error.message}`;
+    throw new Error(`browser (${phase}) ${diagnostic}`, { cause: error });
+  } finally {
+    await browser?.close();
+  }
+}
+
+async function viewWeek(page, monday) {
+  const selector = page.getByLabel("Week starting", { exact: true });
+  const selectedDate = page.getByText(monday).first();
+  if (await selector.inputValue() !== monday || !await selectedDate.isVisible()) {
+    await selector.fill(monday);
+    await page.getByRole("button", { name: "View week", exact: true }).click();
+    await selectedDate.waitFor();
+  }
+}
+
+// Allow for asynchronous form submissions and week changes. Include the last
+// actual value in the diagnostic, even when the whole table or total is missing.
+class ObservationMismatch extends Error {}
+
+async function expectVisible(description, expected, read) {
+  const deadline = Date.now() + timeout;
+  let observed;
+  do {
+    observed = await read();
+    if (isDeepStrictEqual(observed, expected)) return;
+    await delay(100);
+  } while (Date.now() < deadline);
+  throw new ObservationMismatch(`expected ${description} ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+}
+
+function sortRows(rows) {
+  return [...rows].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+async function visibleHistory(page) {
+  const table = page.getByRole("table", { name: "Set history", exact: true });
+  if (!await table.isVisible()) {
+    if (await page.getByText(/no (?:sets|entries)\b/i).isVisible()) return [];
+    return "no visible Set history table or empty history message";
+  }
+  const headers = (await table.getByRole("columnheader").allInnerTexts()).map(text => text.trim().toLowerCase());
+  const columns = fields.map(name => headers.indexOf(name.toLowerCase()));
+  if (columns.includes(-1)) return { headers };
+  const rows = table.getByRole("row").filter({ hasNot: page.getByRole("columnheader") });
+  const values = [];
+  for (const row of await rows.all()) {
+    const cells = await row.getByRole("cell").or(row.getByRole("rowheader")).allInnerTexts();
+    values.push(columns.map(index => cells[index]?.trim().toLowerCase()));
+  }
+  return sortRows(values);
+}
+
+async function expectHistory(page, monday, sets) {
+  await expectVisible(`history for ${monday} (${fields.join(", ")})`, sortRows(sets), () => visibleHistory(page));
+}
+
+async function logSets(page, sets) {
+  await viewWeek(page, week);
+  const submitted = [];
+  for (const [day, exercise, repetitions, type] of sets) {
+    await page.getByLabel("Date", { exact: true }).fill(day);
+    await page.getByLabel("Exercise", { exact: true }).fill(exercise);
+    await page.getByLabel("Repetitions", { exact: true }).fill(repetitions);
+    await page.getByLabel("Set type", { exact: true }).selectOption({ label: type === "working" ? "Working" : "Warm-up" });
+    await page.getByRole("button", { name: "Log set", exact: true }).click();
+    submitted.push([day, exercise, repetitions, type]);
+    await expectHistory(page, week, submitted);
+  }
+}
+
+async function expectBrowserTotal(page, monday, count) {
+  const total = page.getByRole("status", { name: "Working sets", exact: true });
+  await expectVisible(`Working sets for ${monday} to be`, String(count), async () => {
+    if (!await total.isVisible()) return "no visible Working sets status";
+    return (await total.innerText()).trim();
+  });
+}
+
+async function expectMcpTotal(baseURL, monday, count, phase) {
+  const deadline = AbortSignal.timeout(timeout);
+  const transport = new StreamableHTTPClientTransport(new URL("/mcp", baseURL), {
+    fetch: (url, init) => fetch(url, {
+      ...init,
+      signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+    }),
+  });
+  const client = new Client({ name: "workout-acceptance", version: "1.0.0" });
+  let expected = "successful MCP initialization";
+  try {
+    await client.connect(transport, { signal: deadline });
+    expected = "weeklyTotals in the discovered tools";
+    const names = [];
+    let cursor;
+    do {
+      const result = await client.listTools({ cursor }, { signal: deadline });
+      names.push(...result.tools.map(tool => tool.name));
+      cursor = result.nextCursor;
+    } while (cursor && !names.includes("weeklyTotals"));
+    if (!names.includes("weeklyTotals")) throw new Error(JSON.stringify(names));
+    expected = `weeklyTotals for ${monday} to return structuredContent.workingSets = ${count}`;
+    const result = await client.callTool({ name: "weeklyTotals", arguments: { weekStarting: monday } }, undefined, { signal: deadline });
+    if (result.isError || result.structuredContent?.workingSets !== count) {
+      throw new Error(JSON.stringify(result));
+    }
+  } catch (error) {
+    throw new Error(`MCP (${phase}) expected ${expected}, observed ${error.message}`, { cause: error });
+  } finally {
+    await client.close();
+  }
+}
+
+async function benchPress({ baseURL, restart }) {
+  await inBrowser(baseURL, "fresh history", async page => {
+    await viewWeek(page, week);
+    await expectHistory(page, week, []);
+    await logSets(page, bench);
+  });
+  await restart();
+  await inBrowser(baseURL, "after restart", async page => {
+    await viewWeek(page, week);
+    await expectHistory(page, week, bench);
+  });
+}
+
+async function workingSets({ baseURL, restart }) {
+  await inBrowser(baseURL, "before restart", async page => {
+    await logSets(page, mixed);
+    await expectBrowserTotal(page, week, 2);
+  });
+  await expectMcpTotal(baseURL, week, 2, "before restart");
+  await restart();
+  await inBrowser(baseURL, "after restart", async page => {
+    await viewWeek(page, week);
+    await expectHistory(page, week, mixed);
+    await expectBrowserTotal(page, week, 2);
+  });
+  await expectMcpTotal(baseURL, week, 2, "after restart");
+}
+
+async function emptyWeek({ baseURL }) {
+  await inBrowser(baseURL, "empty week after populated week", async page => {
+    await logSets(page, mixed);
+    await expectBrowserTotal(page, week, 2);
+    await viewWeek(page, nextWeek);
+    await expectBrowserTotal(page, nextWeek, 0);
+    await expectHistory(page, nextWeek, []);
+  });
+  await expectMcpTotal(baseURL, nextWeek, 0, "empty week after populated week");
+}
+
+export async function runWorkoutChecks(packageDir) {
+  for (const [name, exercise] of [
+    ["A logged set persists across a restart", benchPress],
+    ["Warm-ups stay visible and only working sets contribute to the count", workingSets],
+    ["A week with no entries has a zero count", emptyWeek],
+  ]) {
+    await withScenario(packageDir, name, exercise);
+    console.log(`PASS ${name}`);
+  }
+}

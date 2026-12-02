@@ -50,13 +50,23 @@ Repeat the start and readiness commands with the same `data_dir` to reopen the d
 
 ## Check a workout package
 
-With Node.js 20.3+ on macOS or Linux and a prepared package, run the independent lifecycle check from the repository root. It needs an available loopback port and writable temporary storage.
+The independent runner needs Node.js 20.3+ with npm on macOS or Linux, a prepared candidate package, an available loopback port, and writable temporary storage. From the repository root, install its locked browser and MCP client dependencies and Playwright's matching Chromium headless shell.
+
+```sh
+(cd acceptance/workout-tracker && npm ci && npx playwright install --only-shell chromium)
+```
+
+On Linux, Playwright can install missing system libraries with `npx playwright install-deps chromium`. If Google Chrome is already installed, you can skip the Chromium download and run the check with `WORKOUT_BROWSER_CHANNEL=chrome`.
+
+Pass the directory containing the candidate's `start` executable. An absolute path can point outside this checkout.
 
 ```sh
 acceptance/workout-tracker/check --package "$PWD/examples/workout-tracker/reference"
 ```
 
-The command starts the supplied package, waits up to 30 seconds for HTTP 200 from `/healthz`, sends SIGTERM, then starts it again with the same temporary data directory. It stops the package and removes that directory on completion. A successful run prints `PASS Package starts and restarts (launcher)` and exits zero. A failure exits nonzero and reports the scenario, surface, expected result, and observation. Launcher errors include the tail of package output when available.
+The command checks startup and restart, then exercises each workout scenario with its own temporary data. It logs sets through the browser and reopens the app in a fresh browser session after restarting the package with the same data. An independent Streamable HTTP MCP client discovers and calls `weeklyTotals` for the mixed-set and empty-week cases. The runner stops the package and removes each scenario's data on completion.
+
+A successful run prints four `PASS` lines covering the launcher, the persisted bench press, the mixed-set history and totals, and the empty week. It exits zero. A failure exits nonzero and prints the scenario, surface, expected result, and observation. Launcher errors include the tail of package output when available.
 
 Run the lifecycle regression checks with `node --test acceptance/workout-tracker/lifecycle.test.mjs`. They exercise data reuse, scenario isolation, and shutdown after errors using disposable launchers. The hanging launcher takes about 35 seconds to reach its readiness and shutdown deadlines.
 

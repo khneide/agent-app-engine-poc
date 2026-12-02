@@ -12,6 +12,8 @@ if (args.length !== 2 || args[0] !== "--package" || !args[1]) {
       await app.restart();
     });
     console.log(`PASS ${scenario} (launcher)`);
+    const { runWorkoutChecks } = await import("./workouts.mjs");
+    await runWorkoutChecks(args[1]);
   } catch (error) {
     console.error(`FAIL ${error.message}`);
     process.exitCode = 1;

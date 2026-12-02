@@ -12,6 +12,12 @@ The [workout spec](../../../examples/workout-tracker/openspec/specs/workout-trac
 | MCP | Serve Streamable HTTP at `/mcp`. The client initializes, discovers `weeklyTotals`, and calls it with `{"weekStarting":"2026-11-30"}`. Return the result in `structuredContent` as `{"workingSets":2}` for the mixed-set scenario. UI and MCP share the calculation. |
 | Acceptance command | From the repo root, run `acceptance/workout-tracker/check --package <absolute-package-directory>`. The runner owns the process and temporary data directories, isolates scenarios, and uses the public surfaces. Exit zero on success. On failure, exit nonzero with the scenario, surface, expected result, and observation or startup error. |
 
+### Browser controls for the workout example
+
+Label the editable controls **Date**, **Exercise**, **Repetitions**, and **Set type**. Offer **Working** and **Warm-up** in the set type selector. Submit with **Log set**. Use the **Week starting** date field and **View week** button to select a week. Show the selected Monday as an ISO date and the integer total in a visible status named **Working sets**.
+
+Show the selected week's entries in a table named **Set history**, with column headers **Date**, **Exercise**, **Repetitions**, and **Set type**. Display dates as YYYY-MM-DD. The runner accepts any column or row order. Logging a set in the selected week updates the visible history. An empty week may show a header-only table or a visible message containing “No sets” or “No entries”.
+
 ## Evidence
 
 Run every scenario in the workout spec. For the mixed-set case, log the three entries through the browser, verify history and both totals, then repeat the observations after a restart. Use fresh data for the separate bench-press scenario. Exercise the empty week after populating the preceding week so an unfiltered count would fail.

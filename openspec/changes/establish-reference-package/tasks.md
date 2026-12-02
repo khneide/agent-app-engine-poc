@@ -10,7 +10,7 @@ The commands below are deliverables of the implementation tasks. Both assignment
 ## 2. Independent acceptance runner
 
 - [x] 2.1 Implement `acceptance/workout-tracker/check --package <directory>` from the public contract. Verify bounded startup, diagnostics for a failing launcher, clean shutdown, and reuse of the scenario's data directory after restart.
-- [ ] 2.2 Exercise every workout scenario through the browser and an MCP client. Verify the runner takes its candidate from the command line and can run against a package outside the repository.
+- [x] 2.2 Exercise every workout scenario through the browser and an MCP client. Verify the runner takes its candidate from the command line and can run against a package outside the repository.
 
 ## 3. Integration and exit evidence
 
