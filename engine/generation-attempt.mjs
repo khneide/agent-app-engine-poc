@@ -8,6 +8,19 @@ import { digestPackage, snapshotPackage } from "./package.mjs";
 import { assembleGeneratedPackage, prepareRuntimeAssets } from "./prepare.mjs";
 import { verifyPackage } from "./verify.mjs";
 
+async function checkBasePackage(basePackageDir, basePackageDigest) {
+  if (basePackageDir === undefined && basePackageDigest === undefined) return;
+  if (basePackageDir === undefined || !basePackageDigest) {
+    throw new Error("Update verification requires a base package and its published digest.");
+  }
+  const observedDigest = await digestPackage(basePackageDir).catch(error => {
+    throw new Error(`Could not check the base package for verification: ${error.message}`, { cause: error });
+  });
+  if (observedDigest !== basePackageDigest) {
+    throw new Error("The base package differs from its published digest.");
+  }
+}
+
 async function runnerIdentity(path) {
   await access(path, constants.X_OK);
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -40,7 +53,7 @@ export function createAttemptVerifier({ buildDir, runnerPath }) {
     runner ??= observed;
   }
 
-  return async function check({ number, sourceDir }) {
+  return async function check({ number, sourceDir, basePackageDir, basePackageDigest }) {
     const packageDir = candidatePackageDirectory(buildDir, number);
     const attemptDir = dirname(packageDir);
     const source = join(attemptDir, "source");
@@ -89,9 +102,13 @@ export function createAttemptVerifier({ buildDir, runnerPath }) {
             attempt.package = relative(buildDir, packageDir);
             attempt.packageDigest = packageDigest;
             await checkRunner();
-            verification = await withIsolatedCandidate({ packageDir }, (isolatedPackageDir, env) => (
-              verifyPackage({ packageDir: isolatedPackageDir, runnerPath: runnerEntry, env })
-            ));
+            await checkBasePackage(basePackageDir, basePackageDigest);
+            verification = await withIsolatedCandidate({ packageDir, basePackageDir },
+              (isolatedPackageDir, env, isolatedBasePackageDir) => verifyPackage({
+                packageDir: isolatedPackageDir, basePackageDir: isolatedBasePackageDir, runnerPath: runnerEntry, env,
+              }));
+            await checkBasePackage(basePackageDir, basePackageDigest);
+            if (basePackageDigest !== undefined) attempt.basePackageDigest = basePackageDigest;
             await checkRunner();
             return verification;
           },

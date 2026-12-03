@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 
-export async function verifyPackage({ packageDir, runnerPath, env }) {
+export async function verifyPackage({ packageDir, basePackageDir, runnerPath, env }) {
   const runner = resolve(runnerPath);
-  const child = spawn(runner, ["--package", resolve(packageDir)], { env, stdio: ["ignore", "pipe", "pipe"] });
+  const args = ["--package", resolve(packageDir)];
+  if (basePackageDir !== undefined) args.push("--base-package", resolve(basePackageDir));
+  const child = spawn(runner, args, { env, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });

@@ -31,7 +31,10 @@ export async function launchPackage({ packageDir, port = 0, dataDir, signal, iso
     executable: resolve(packageDir, "start"),
     args: ["--port", String(port), "--data-dir", resolve(dataDir)],
   };
-  const forwardsShutdown = !isolated && command.executable === process.env.APP_ENGINE_CANDIDATE_LAUNCHER;
+  const forwardsShutdown = !isolated && [
+    process.env.APP_ENGINE_CANDIDATE_LAUNCHER,
+    process.env.APP_ENGINE_BASE_LAUNCHER,
+  ].includes(command.executable);
   signal?.throwIfAborted();
   const child = spawn(command.executable, command.args, {
     cwd: command.cwd,

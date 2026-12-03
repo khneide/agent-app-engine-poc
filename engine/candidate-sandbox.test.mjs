@@ -93,7 +93,7 @@ exec /usr/bin/nc -G 1 -vz -s 127.0.0.1 -p "$2" 127.0.0.1 "${hostPort}"
   for (const name of privateNames) assert.equal(await readFile(join(root, name), "utf8"), name);
 });
 
-test("the runner launcher preserves PocketBase request diagnostics on shutdown", {
+test("both runner launchers preserve PocketBase request diagnostics on shutdown", {
   skip: process.platform !== "darwin",
 }, async t => {
   const sqliteOptions = ["-safe", "-readonly", "-init", "/dev/null", "-json"];
@@ -129,13 +129,15 @@ try {
   process.exitCode = 1;
 }
 `;
-  await withIsolatedCandidate({ packageDir }, async (launchDir, env) => {
-    await assert.rejects(exec(process.execPath, ["--input-type=module", "-e", runner, launchDir], { env }), error => {
-      assert.equal(error.code, 1);
-      assert.match(error.stderr, /^failed generated request — received HTTP 400$/m);
-      assert.match(error.stderr, /^PocketBase request error \(POST \/diagnostic\): ReferenceError: missingDiagnosticHelper is not defined at \[local path\]$/m);
-      return true;
-    });
+  await withIsolatedCandidate({ packageDir, basePackageDir: packageDir }, async (launchDir, env, baseLaunchDir) => {
+    for (const launcher of [baseLaunchDir, launchDir]) {
+      await assert.rejects(exec(process.execPath, ["--input-type=module", "-e", runner, launcher], { env }), error => {
+        assert.equal(error.code, 1);
+        assert.match(error.stderr, /^failed generated request — received HTTP 400$/m);
+        assert.match(error.stderr, /^PocketBase request error \(POST \/diagnostic\): ReferenceError: missingDiagnosticHelper is not defined at \[local path\]$/m);
+        return true;
+      });
+    }
   });
 });
 

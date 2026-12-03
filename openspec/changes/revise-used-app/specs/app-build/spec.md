@@ -23,6 +23,16 @@ The service SHALL accept a complete revised specification and a named base revis
 ### Requirement: Verify an update over base-created data
 The service SHALL provide the independent update runner with isolated launchers for the base and candidate and disposable storage for testing the transition. It SHALL publish the candidate only after the full runner passes and the tested package identity is confirmed.
 
+#### Scenario: The runner exercises both packages
+- **GIVEN** an update from a published base package
+- **WHEN** the runner starts the base, writes records, stops the base, and starts the candidate on the same disposable data
+- **THEN** each launcher runs its assigned package and the runner can check the records through the candidate
+- **AND** the attempt records the base package digest verified before and after the runner
+
+#### Scenario: The base differs from its published package
+- **WHEN** the base package fails its digest check before or after the runner
+- **THEN** the attempt fails with a base package diagnostic and publishes no revision
+
 #### Scenario: A fresh installation passes but existing records become inaccessible
 - **GIVEN** the runner has written records through the base app and stopped it
 - **WHEN** the candidate passes clean-install checks but fails a scenario on the same disposable data

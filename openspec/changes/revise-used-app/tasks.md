@@ -7,7 +7,7 @@
 
 ## 2. Verify a real package transition
 
-- [ ] 2.1 Add the two-launcher runner contract for update verification. Exercise both sandboxed launchers with a shared disposable data directory and graceful stop. Preserve isolation, digest checks, per-attempt evidence and the existing single-package interface.
+- [x] 2.1 Add the two-launcher runner contract for update verification. Exercise both sandboxed launchers with a shared disposable data directory and graceful stop. Preserve isolation, digest checks, per-attempt evidence and the existing single-package interface.
 - [ ] 2.2 Add the independent workout `check-update` runner for the [revision-two spec](../../../examples/workout-tracker/revisions/by-exercise/openspec/specs/workout-tracking/spec.md). Run the original five checks and the base-to-candidate scenario in the design. Assert every history value, both totals, exact per-exercise counts, the empty and warm-up-only cases, and accumulation after another working set.
 - [ ] 2.3 Through the revision build entry point use scripted outputs to produce a passing update and a candidate that loses sight of base-created rows. Prove the latter passes fresh-install checks, fails upgrade verification, and publishes nothing at zero repairs. Permit one repair in a separate run and verify the full suite, new disposable data, and publication of only the passing digest.
 

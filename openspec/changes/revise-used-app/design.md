@@ -20,6 +20,8 @@ Make the parent revision, package and source digests, and both accepted specific
 
 Extend the trusted runner invocation for update builds with `--base-package <dir>` alongside `--package <dir>`. Give it two engine-owned launcher directories in the existing sandbox, each bound to its own package and authorized for the same disposable data root. Both launchers must support the existing graceful shutdown. Initial builds keep the single-package runner interface.
 
+The runner creates the shared app data directory beneath its temporary directory. After it stops the base, it starts the candidate with that same path. Each attempt uses a new temporary root. The verifier checks the base package against its published digest before and after the runner, then records the verified digest with the attempt.
+
 The workout update runner executes all five `check-with-transport` checks on the candidate. In a separate scenario it starts the base, logs the three specified sets through its browser UI, confirms the base total, stops the base, and starts the candidate on that same disposable data directory. It checks exact history, weights, both summaries, and a restart before making any further writes. It then checks a second squat working set, an empty week, and a week containing only warm-ups. Each repair repeats the full sequence with fresh data. Keep runners and assertions independent of model edits. A failed upgrade is a failed verification attempt even if every fresh-install check passed.
 
 ## Applying the tested package
