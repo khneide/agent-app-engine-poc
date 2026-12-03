@@ -145,6 +145,23 @@ node engine/cli.mjs deploy --state-dir "$state_dir" --revision "$update_revision
 
 The command starts the tested update with the existing app data and reports `status: "ready"` with the update's revision ID. A stale request exits 1 and writes JSON with `status: "conflict"`, `appId`, `expectedBase`, and `currentRevision` to stderr. A request for a running app whose current revision still matches the expected base receives a busy diagnostic. To restart a successful update, use its revision ID with the ordinary deploy command.
 
+The engine needs free space for one copy of the stopped app's data during an update. If the new package fails to start before the revision is committed, the engine restores the prior data and reports the startup failure.
+
+#### Recover an interrupted update
+
+A forcibly stopped deployment controller can leave the app's guard and update journal in place. Check the process list for the deployment controller and its PocketBase process. Use the app's exact data directory to identify the PocketBase process, then confirm that both have stopped before removing the guard. The next deployment resolves the journal under a new guard before opening the database.
+
+```sh
+app_id=workout-demo
+app_dir="$state_dir/apps/$app_id"
+rmdir "$app_dir/.running"
+current_revision="$(cat "$app_dir/revision")"
+node engine/cli.mjs deploy --state-dir "$state_dir" --revision "$current_revision" \
+  --app "$app_id" --port 8090
+```
+
+If the recorded revision is still the base, the command restores the backup and starts the base. If the marker names the updated revision, the command starts it with the migrated data. An unreadable or inconsistent journal produces a recovery diagnostic before startup. Keep the journal and app data for inspection in that case.
+
 ## Generate and verify a package
 
 Generation requires macOS with `/usr/bin/sandbox-exec`, Node.js 22.13+ with npm, the OpenSpec CLI on `PATH`, Python 3.8+, and writable temporary storage. Install the browser and MCP dependencies under [Check a workout package](#check-a-workout-package), then run `npm ci` at the repository root. The engine downloads the pinned PocketBase and HTMX releases with curl and verifies their SHA-256 digests. For an offline runtime install, set `APP_ENGINE_RUNTIME_ASSETS` to a directory containing the pinned PocketBase archive for your platform and the pinned `htmx.min.js`. See the exact filenames and hashes in the [runtime pins](engine/package-assets/pins.json) and [release preparation script](engine/package-assets/prepare.py).

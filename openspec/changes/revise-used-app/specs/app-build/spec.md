@@ -84,3 +84,10 @@ The service SHALL apply a passing update only when the target's current revision
 - **WHEN** startup changes stored data and fails before readiness
 - **THEN** the service reports the failure and retains the prior revision as current
 - **AND** restarting the prior revision recovers the records as they were before the update
+
+#### Scenario: Deployment resumes after an interruption
+- **GIVEN** the local deployment controller stopped unexpectedly during an update and left a recovery journal
+- **WHEN** the operator confirms both processes stopped, clears the guard, and deploys the recorded revision again
+- **THEN** the service restores the prior data if the prior revision is still current
+- **AND** if the new revision was committed, the service starts it with the migrated data
+- **AND** the service reports a recovery diagnostic before startup if it cannot resolve the journal

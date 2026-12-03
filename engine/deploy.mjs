@@ -1,6 +1,7 @@
 import { lstat, mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { resolveRevision } from "./build.mjs";
+import { hasPendingUpdate, preserveAppData, recoverAppUpdate } from "./deploy-recovery.mjs";
 import { launchPackage } from "./runtime.mjs";
 
 async function ensureDirectory(path) {
@@ -79,10 +80,13 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
     if (expectedBase !== undefined) {
       checkExpectedBase(appId, expectedBase, await currentRevisionAt(revisionPath));
     }
-    throw new Error(`App ${appId} already has a deployment in progress or running.`, { cause: error });
+    const recovery = await hasPendingUpdate(appDir)
+      ? " An update is pending. If its controller was interrupted, see the README recovery procedure."
+      : "";
+    throw new Error(`App ${appId} already has a deployment in progress or running.${recovery}`, { cause: error });
   }
 
-  let runtime;
+  let runtime, update;
   try {
     const deployedRevision = await currentRevisionAt(revisionPath);
     if (expectedBase !== undefined) {
@@ -96,17 +100,25 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
       throw new Error(`App ${appId} uses revision ${deployedRevision}. Specify the expected base to deploy a different revision.`);
     }
 
-    await ensureDirectory(dataDir);
+    await recoverAppUpdate(appDir, deployedRevision);
+    if (expectedBase !== undefined) {
+      update = await preserveAppData(appDir, deployedRevision, revisionId);
+    } else {
+      await ensureDirectory(dataDir);
+    }
+
     runtime = await launchPackage({ packageDir, port, dataDir, signal, isolated });
     await runtime.ready();
     runtime.assertRunning();
     if (deployedRevision !== revisionId) {
-      const pending = join(appDir, ".revision.pending");
+      const pending = join(update ?? appDir, ".revision.pending");
       await writeFile(pending, `${revisionId}\n`, { mode: 0o600 });
       signal?.throwIfAborted();
       runtime.assertRunning();
       await rename(pending, revisionPath);
     }
+    // The marker commits the update. A later deployment can retry cleanup.
+    if (update) await recoverAppUpdate(appDir, revisionId).catch(() => {});
 
     const finished = runtime.wait().finally(() => rmdir(lockDir));
     // If the package exits on its own, release the app even before a caller waits.
@@ -126,12 +138,16 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
       },
     };
   } catch (error) {
+    let stopped = false;
     try {
       await runtime?.stop();
-    } catch (stopError) {
-      throw new AggregateError([error, stopError], `${error.message}\n${stopError.message}`);
+      stopped = true;
+      if (update) await recoverAppUpdate(appDir, await currentRevisionAt(revisionPath));
+    } catch (recoveryError) {
+      const nextStep = update && !stopped ? "\nThe update guard and backup were retained. See the README recovery procedure." : "";
+      throw new AggregateError([error, recoveryError], `${error.message}\n${recoveryError.message}${nextStep}`);
     } finally {
-      await rmdir(lockDir);
+      if (!update || stopped) await rmdir(lockDir);
     }
     throw error;
   }
