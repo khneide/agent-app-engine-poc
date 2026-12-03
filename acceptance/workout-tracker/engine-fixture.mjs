@@ -46,8 +46,10 @@ export async function localPort() {
   return port;
 }
 
-export async function withDeployment(command, revisionId, appId, port, exercise) {
-  const deployment = command("deploy", "--revision", revisionId, "--app", appId, "--port", String(port));
+export async function withDeployment(command, revisionId, appId, port, exercise, { expectedBase } = {}) {
+  const args = ["--revision", revisionId, "--app", appId, "--port", String(port)];
+  if (expectedBase !== undefined) args.push("--expected-base", expectedBase);
+  const deployment = command("deploy", ...args);
   const { child } = deployment;
   const output = createInterface({ input: child.stdout });
   const finished = deployment.then(() => true, () => true);
