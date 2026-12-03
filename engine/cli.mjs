@@ -1,11 +1,12 @@
 import { parseArgs } from "node:util";
 import { buildPackage, inspectBuild } from "./build.mjs";
 import { runDeployCommand } from "./deploy-command.mjs";
-import { defaultMaxRepairs, generatePackage } from "./generate.mjs";
+import { defaultMaxRepairs, generatePackage, revisePackage } from "./generate.mjs";
 
 const usage = `Usage
   node engine/cli.mjs build --state-dir <dir> --spec <path> --package <dir> --runner <path>
   node engine/cli.mjs generate --state-dir <dir> --spec <path> --runner <path> [--max-repairs <count>]
+  node engine/cli.mjs revise --state-dir <dir> --spec <path> --runner <path> --base-revision <id> [--max-repairs <count>]
   node engine/cli.mjs inspect --state-dir <dir> --build <id> [--spec]
   node engine/cli.mjs deploy --state-dir <dir> --revision <id> --app <id> --port <port>`;
 const buildOptions = {
@@ -20,6 +21,7 @@ const generateOptions = {
   runner: { type: "string" },
   "max-repairs": { type: "string", default: String(defaultMaxRepairs) },
 };
+const reviseOptions = { ...generateOptions, "base-revision": { type: "string" } };
 const inspectOptions = {
   "state-dir": { type: "string" },
   build: { type: "string" },
@@ -51,12 +53,13 @@ try {
     });
     console.log(JSON.stringify(result));
     if (result.status !== "passed") process.exitCode = 1;
-  } else if (command === "generate") {
-    const values = readOptions(args, generateOptions);
+  } else if (command === "generate" || command === "revise") {
+    const operation = command === "revise" ? revisePackage : generatePackage;
+    const values = readOptions(args, command === "revise" ? reviseOptions : generateOptions);
     if (!/^[0-9]+$/.test(values["max-repairs"])) throw new Error("--max-repairs must be a nonnegative integer.");
-    const result = await generatePackage({
+    const result = await operation({
       stateDir: values["state-dir"], specPath: values.spec, runnerPath: values.runner,
-      maxRepairs: Number(values["max-repairs"]),
+      maxRepairs: Number(values["max-repairs"]), baseRevisionId: values["base-revision"],
     });
     console.log(JSON.stringify(result));
     if (result.status !== "passed") process.exitCode = 1;

@@ -2,7 +2,7 @@
 
 ## 1. Build from a verified parent
 
-- [ ] 1.1 Add `revise --base-revision` and reuse the generation workflow. After strict spec validation, resolve the passing package and copy the passing attempt's source by digest. Cover an existing Milestone 3 record, a missing or prepared-only base, and tampered package or source. Invalid inputs must reach neither the builder nor the runner.
+- [x] 1.1 Add `revise --base-revision` and reuse the generation workflow. After strict spec validation, resolve the passing package and copy the passing attempt's source by digest. Cover an existing Milestone 3 record, a missing or prepared-only base, and tampered package or source. Invalid inputs must reach neither the builder nor the runner.
 - [ ] 1.2 Give the update planner read access to the base source and both specs. Exercise the actual model tools and prompts with a scripted or mocked provider. Verify targeted edits and repairs preserve the parent, the initial generation path still starts empty, and fresh inspection reports lineage, accepted inputs, interface changes and migration intent.
 
 ## 2. Verify a real package transition

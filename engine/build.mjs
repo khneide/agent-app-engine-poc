@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { digestPackage, snapshotPackage } from "./package.mjs";
 import { validateSubmission } from "./validate.mjs";
 import { verifyPackage } from "./verify.mjs";
@@ -44,7 +44,7 @@ export async function writeBuildRecord(buildDir, record) {
   }
 }
 
-export async function recordSubmission({ stateDir, specPath }) {
+export async function recordSubmission({ stateDir, specPath, baseRevisionId }) {
   const submission = await validateSubmission(specPath);
   if (!submission.valid) return { status: "invalid", diagnostics: submission.diagnostics };
 
@@ -55,7 +55,7 @@ export async function recordSubmission({ stateDir, specPath }) {
   await requireDirectory(buildsDir);
 
   const staging = await mkdtemp(join(buildsDir, ".pending-"));
-  const record = { status: "accepted", buildId };
+  const record = { status: "accepted", buildId, ...(baseRevisionId && { baseRevisionId }) };
   try {
     await writeFile(join(staging, "spec.md"), submission.bytes, { mode: 0o600, flag: "wx" });
     await writeBuildRecord(staging, record);
@@ -149,7 +149,7 @@ export async function buildPackage({ stateDir, specPath, candidateDir, runnerPat
   return result;
 }
 
-export async function resolveRevision(stateDir, revisionId) {
+async function resolvePublishedRevision(stateDir, revisionId) {
   const unavailable = () => new Error(`Unknown or unpublished revision ${JSON.stringify(revisionId)}`);
   if (typeof revisionId !== "string" || !revisionId.startsWith("rev-") || revisionId.length !== 40) {
     throw unavailable();
@@ -170,7 +170,33 @@ export async function resolveRevision(stateDir, revisionId) {
   if (observedDigest !== record.packageDigest) {
     throw new Error(`The stored package for ${revisionId} differs from the verified package.`);
   }
+  return { packageDir, record };
+}
+
+export async function resolveRevision(stateDir, revisionId) {
+  const { packageDir, record } = await resolvePublishedRevision(stateDir, revisionId);
+  const { buildId, baseRevisionId } = record;
   const revision = { packageDir, buildId, revisionId };
+  if (baseRevisionId !== undefined) revision.baseRevisionId = baseRevisionId;
   if (record.packageAttempt !== undefined) revision.isolated = true;
   return revision;
+}
+
+export async function resolveRevisionBase(stateDir, revisionId) {
+  try {
+    const { packageDir, record } = await resolvePublishedRevision(stateDir, revisionId);
+    const { buildId, packageAttempt, packageDigest, attempts } = record;
+    const attempt = attempts?.find(item => item.number === packageAttempt && item.status === "passed");
+    if (packageAttempt === undefined || !attempt?.sourceDigest || attempt.packageDigest !== packageDigest) {
+      throw new Error("The published revision has no retained source from its passing attempt.");
+    }
+    const { sourceDigest } = attempt;
+    const sourceDir = join(dirname(packageDir), "source");
+    if (await digestPackage(sourceDir) !== sourceDigest) {
+      throw new Error("The retained source differs from the source of the passing attempt.");
+    }
+    return { buildId, revisionId, packageDir, packageDigest, sourceDir, sourceDigest };
+  } catch (error) {
+    throw new Error(`Cannot use base revision ${JSON.stringify(revisionId)}. ${error.message}`, { cause: error });
+  }
 }

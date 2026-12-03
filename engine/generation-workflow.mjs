@@ -4,7 +4,7 @@ import { Mastra } from "@mastra/core/mastra";
 import mastraPackage from "@mastra/core/package.json" with { type: "json" };
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
-import { publishRevision, writeBuildRecord } from "./build.mjs";
+import { publishRevision, resolveRevisionBase, writeBuildRecord } from "./build.mjs";
 import { createBuilderWorkspace } from "./builder-workspace.mjs";
 import { createAttemptVerifier } from "./generation-attempt.mjs";
 import { builderPlanSchema, createMastraBuilder } from "./mastra-builder.mjs";
@@ -38,11 +38,12 @@ function repairFailure(attempts) {
   return failure;
 }
 
-export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, maxRepairs, builder }) {
-  let activeBuilder, workspace, plan;
+export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, maxRepairs, builder, baseRevisionId }) {
+  let activeBuilder, workspace, plan, base;
   const checkAttempt = createAttemptVerifier({ buildDir, runnerPath });
   let evidence = {
     buildId,
+    ...(baseRevisionId && { baseRevisionId }),
     status: "generating",
     stage: "setup",
     maxRepairs,
@@ -61,7 +62,11 @@ export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, m
     inputSchema: phaseSchema,
     outputSchema: phaseSchema,
     async execute() {
-      workspace = await createBuilderWorkspace({ buildDir });
+      if (baseRevisionId !== undefined) {
+        base = await resolveRevisionBase(stateDir, baseRevisionId);
+        await save({ basePackageDigest: base.packageDigest, baseSourceDigest: base.sourceDigest });
+      }
+      workspace = await createBuilderWorkspace({ buildDir, base });
       await save({
         inputs: {
           spec: "spec.md",
@@ -124,9 +129,14 @@ export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, m
       const { candidate, attempt, runtime, runner } = await checkAttempt({
         number: attempts.length + 1,
         sourceDir: workspace.sourceDir,
+        basePackageDir: base?.packageDir,
+        basePackageDigest: base?.packageDigest,
       });
       await save({ attempts: [...attempts, attempt], ...(runtime && { runtime }), ...(runner && { runner }) });
       if (candidate.status === "passed") {
+        if (base && attempt.basePackageDigest !== base.packageDigest) {
+          throw new Error("Update verification did not confirm the base package.");
+        }
         evidence = await publishRevision({ stateDir, buildId, candidate, attempt: attempt.number, evidence });
         return done;
       }

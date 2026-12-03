@@ -3,6 +3,11 @@
 ### Requirement: Generate an update from a passing revision
 The service SHALL accept a complete revised specification and a named base revision for generation. It SHALL start the builder from a private copy of the base revision's verified application source and retain the base identity and accepted inputs with the update build.
 
+#### Scenario: A revised specification fails strict validation
+- **WHEN** a caller submits an invalid revised specification and names a base revision
+- **THEN** the service returns the validation diagnostics before resolving the base or creating a build
+- **AND** the builder and runner receive no work
+
 #### Scenario: Revise the source that produced the deployed package
 - **GIVEN** a generated passing revision with a retained source snapshot
 - **WHEN** a caller submits a valid revised spec and names that revision as the base

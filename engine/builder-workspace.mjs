@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { snapshotPackage } from "./package.mjs";
+import { digestPackage, snapshotPackage } from "./package.mjs";
 import { findProvisionedPath, packageContract, stackSkills } from "./prepare.mjs";
 
 const skillRoot = fileURLToPath(new URL("../.agents/skills/", import.meta.url));
@@ -63,7 +63,7 @@ async function fileList(root, prefix = "") {
   return files.sort();
 }
 
-export async function createBuilderWorkspace({ buildDir }) {
+export async function createBuilderWorkspace({ buildDir, base }) {
   const spec = await readFile(join(buildDir, "spec.md"), "utf8");
   const inputsDir = resolve(buildDir, "inputs");
   const workspaceDir = resolve(buildDir, "workspace");
@@ -77,7 +77,14 @@ export async function createBuilderWorkspace({ buildDir }) {
   }
   const inputPaths = new Set(["spec.md", ...await fileList(inputsDir)]);
   await mkdir(workspaceDir, { mode: 0o700 });
-  await mkdir(sourceDir, { mode: 0o700 });
+  if (base) {
+    await snapshotPackage(base.sourceDir, sourceDir);
+    if (await digestPackage(sourceDir) !== base.sourceDigest) {
+      throw new Error(`The workspace source copy for base revision ${base.revisionId} differs from the source of the passing attempt.`);
+    }
+  } else {
+    await mkdir(sourceDir, { mode: 0o700 });
+  }
 
   // Model tools may run in parallel. Keep a replacement's read and write together.
   let pendingMutation = Promise.resolve();

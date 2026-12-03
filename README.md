@@ -180,6 +180,18 @@ node engine/cli.mjs deploy --state-dir "$state_dir" --revision "$revision_id" \
   --app generated-workout --port 8090
 ```
 
+### Build from an existing revision
+
+Use the generation prerequisites and provider configuration above. Set `state_dir` to the directory containing the passing generated base, `revision_id` to that revision ID, and `update_runner` to a trusted executable that accepts the base and candidate package arguments.
+
+```sh
+node --env-file=.env.milestone3.local engine/cli.mjs revise --state-dir "$state_dir" \
+  --base-revision "$revision_id" --runner "$update_runner" \
+  --spec examples/workout-tracker/revisions/by-exercise/openspec/specs/workout-tracking/spec.md
+```
+
+The build result identifies the base revision and its package and source digests. Use `inspect --build` to retrieve the outcome or add `--spec` to retrieve the accepted update submission. An unavailable base, a base with no retained source, or a mismatched digest produces a setup diagnostic and exits 1 before model work.
+
 ## Validate the specifications
 
 With the OpenSpec CLI on your path, run these commands from the repository root. Each prints the name of the validated spec or change and exits zero on success.
