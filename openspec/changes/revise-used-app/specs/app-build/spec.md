@@ -13,7 +13,7 @@ The service SHALL accept a complete revised specification and a named base revis
 - **WHEN** a caller submits a valid revised spec and names that revision as the base
 - **THEN** planning can read the base and revised specs and the exact source of the passing attempt
 - **AND** edits and repairs affect only the new workspace
-- **AND** inspection identifies the parent, its package and source digests, and the accepted revised spec
+- **AND** inspection identifies the parent and its package and source digests, both retained specs, and the plan's client-visible changes and migration intent
 
 #### Scenario: The base cannot supply verified source
 - **GIVEN** a valid revised specification

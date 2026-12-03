@@ -69,9 +69,15 @@ export async function createBuilderWorkspace({ buildDir, base }) {
   const workspaceDir = resolve(buildDir, "workspace");
   const sourceDir = join(workspaceDir, "source");
   const skills = stackSkills.map(skill => ({ ...skill, path: `skills/${skill.name}/SKILL.md` }));
+  const inputs = { spec, contract: packageContract, skills };
   await mkdir(inputsDir, { mode: 0o700 });
   await mkdir(join(inputsDir, "skills"), { mode: 0o700 });
   await writeFile(join(inputsDir, "package-contract.md"), packageContract, { mode: 0o600, flag: "wx" });
+  if (base) {
+    inputs.baseRevisionId = base.revisionId;
+    inputs.baseSpec = "base-spec.md";
+    await writeFile(join(inputsDir, inputs.baseSpec), base.spec, { mode: 0o600, flag: "wx" });
+  }
   for (const { name } of skills) {
     await snapshotPackage(join(skillRoot, name), join(inputsDir, "skills", name));
   }
@@ -106,7 +112,7 @@ export async function createBuilderWorkspace({ buildDir, base }) {
 
   return {
     sourceDir,
-    inputs: { spec, contract: packageContract, skills },
+    inputs,
     listInputs() { return [...inputPaths]; },
     async readInput(path) {
       if (!inputPaths.has(path)) throw new Error("The requested file is not a declared builder input.");

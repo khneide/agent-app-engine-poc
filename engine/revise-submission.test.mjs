@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildDirectory, candidatePackageDirectory, publishRevision, recordSubmission } from "./build.mjs";
 import { revisePackage } from "./generate.mjs";
+import { createMastraBuilder } from "./mastra-builder.mjs";
 import { digestPackage } from "./package.mjs";
 
 const exec = promisify(execFile);
@@ -17,6 +18,8 @@ const baseSpec = new URL("openspec/specs/workout-tracking/spec.md", workout);
 const updateSpec = new URL("revisions/by-exercise/openspec/specs/workout-tracking/spec.md", workout);
 const sourceFile = "pb_hooks/app.pb.js";
 const passingSource = "// source from the passing attempt\n";
+const migrationFile = "pb_migrations/001_create_sets.js";
+const migrationSource = "// original migration\n";
 const unknownRevision = "rev-10000000-0000-4000-8000-000000000000";
 
 async function setup(t) {
@@ -55,6 +58,8 @@ async function storedBase(stateDir, packageAttempt) {
     await mkdir(source, { mode: 0o700 });
     await mkdir(dirname(join(source, sourceFile)));
     await writeFile(join(source, sourceFile), passingSource);
+    await mkdir(dirname(join(source, migrationFile)));
+    await writeFile(join(source, migrationFile), migrationSource);
     sourceDigest = await digestPackage(source);
     evidence = { attempts: [
       { number: 1, status: "failed" },
@@ -64,7 +69,7 @@ async function storedBase(stateDir, packageAttempt) {
     await writeFile(join(buildDir, "workspace", "source", sourceFile), "// mutable workspace\n");
   }
   const { revisionId } = await publishRevision({ stateDir, buildId, candidate, attempt: packageAttempt, evidence });
-  return { revisionId, start, source, packageDigest, sourceDigest };
+  return { buildDir, revisionId, start, source, packageDigest, sourceDigest };
 }
 
 test("revise validates the specification before resolving a base or invoking the builder and runner", async t => {
@@ -98,7 +103,12 @@ test("revise seeds a private workspace from the source of the published Mileston
         assert.equal(await digestPackage(workspace.sourceDir), base.sourceDigest);
         assert.equal(await workspace.readSource(sourceFile), passingSource);
         assert.equal(workspace.inputs.spec, spec.toString("utf8"));
-        return { design: "Use the existing schema and update the summary.", tasks: ["Edit the summary."] };
+        return {
+          design: "Use the existing schema and update the summary.",
+          tasks: ["Edit the summary."],
+          interfaceChanges: "Show a breakdown beside the total.",
+          migration: "Use the records as stored.",
+        };
       },
       async implement({ workspace }) {
         await workspace.replaceSource(sourceFile, "passing attempt", "new revision");
@@ -122,6 +132,124 @@ test("revise seeds a private workspace from the source of the published Mileston
   assert.deepEqual(JSON.parse((await run("inspect", inspection)).stdout), result);
   assert.equal((await run("inspect", [...inspection, "--spec"])).stdout, spec.toString("utf8"));
   await assert.rejects(access(runnerMarker), { code: "ENOENT" });
+});
+
+test("the Mastra revision planner reads both specs and the seeded source, and records the compatibility plan", async t => {
+  const { options, spec, run } = await setup(t);
+  const base = await storedBase(options.stateDir, 2);
+  const plan = {
+    design: "Compute the breakdown from existing records.",
+    tasks: ["Update the summary handler."],
+    interfaceChanges: "Add workingSetsByExercise to weeklyTotals and keep workingSets.",
+    migration: "No migration is needed because the existing records contain exercise names and set types.",
+  };
+  const baseBytes = await readFile(join(base.buildDir, "spec.md"));
+  const planning = [
+    ({ text, tools }) => {
+      assert.match(text, /Break down weekly working sets by exercise/);
+      assert.match(text, /Keep the base migration files intact/);
+      assert.ok(text.includes(base.revisionId));
+      assert.deepEqual(tools.map(tool => tool.name),
+        ["list_inputs", "read_input", "list_source", "read_source", "submit_plan", "request_clarification"]);
+      const submit = tools.find(tool => tool.name === "submit_plan");
+      assert.deepEqual(submit.parameters.required, ["design", "tasks", "interfaceChanges", "migration"]);
+      return { name: "list_source", args: {} };
+    },
+    ({ text }) => {
+      assert.ok(text.includes(sourceFile));
+      assert.ok(text.includes(migrationFile));
+      return { name: "read_source", args: { path: sourceFile } };
+    },
+    ({ text }) => {
+      assert.match(text, /source from the passing attempt/);
+      return { name: "read_input", args: { path: "base-spec.md" } };
+    },
+    ({ text }) => {
+      assert.match(text, /Report weekly working sets through the UI and MCP/);
+      assert.doesNotMatch(text, /Break down weekly working sets by exercise/);
+      return { name: "read_input", args: { path: "spec.md" } };
+    },
+    ({ text }) => {
+      assert.match(text, /Break down weekly working sets by exercise/);
+      return { name: "submit_plan", args: plan };
+    },
+  ];
+  const edit = (oldText, newText, instruction) => ({ text, tools }) => {
+    assert.ok(tools.some(tool => tool.name === "replace_source"));
+    assert.ok(text.includes(plan.interfaceChanges));
+    assert.ok(text.includes(plan.migration));
+    assert.match(text, /Keep the base migration files intact/);
+    assert.match(text, instruction);
+    return { name: "replace_source", args: { path: sourceFile, oldText, newText } };
+  };
+  const submit = () => ({ name: "submit_candidate", args: {} });
+  const responses = [
+    ...planning,
+    edit("passing attempt", "new revision", /seeded source workspace/),
+    submit,
+    edit("new revision", "repaired revision", /The exercise count is missing/),
+    submit,
+  ];
+  let modelError;
+  const builder = createMastraBuilder({
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "revision-fixture" },
+    async fetch(_url, options) {
+      try {
+        const body = JSON.parse(options.body);
+        const { name, args } = responses.shift()({
+          text: body.messages.at(-1).content, tools: body.tools.map(tool => tool.function),
+        });
+        return Response.json({
+          id: "completion",
+          object: "chat.completion",
+          model: "revision-fixture",
+          choices: [{
+            index: 0,
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [{ id: "tool-call", type: "function", function: { name, arguments: JSON.stringify(args) } }],
+            },
+          }],
+        });
+      } catch (error) {
+        modelError = error;
+        throw error;
+      }
+    },
+  });
+  const result = await revisePackage({
+    ...options,
+    baseRevisionId: base.revisionId,
+    runnerPath: join(options.stateDir, "unavailable-runner"),
+    builder: {
+      ...builder,
+      async implement(input) {
+        await builder.implement(input);
+        // Exercise the same scoped model repair without starting a runtime in this unit test.
+        await builder.repair({ ...input, failure: { attempt: 1, message: "The exercise count is missing." } });
+      },
+    },
+  });
+  if (modelError) throw modelError;
+  assert.equal(responses.length, 0);
+  assert.equal(result.stage, "verification", result.message);
+  assert.match(result.message ?? "", /Acceptance runner is unavailable/);
+  assert.equal(result.interfaceChanges, plan.interfaceChanges);
+  assert.equal(result.migration, plan.migration);
+  assert.equal(result.baseRevisionId, base.revisionId);
+  const buildDir = buildDirectory(options.stateDir, result.buildId);
+  assert.equal(await readFile(join(buildDir, result.workspace, sourceFile), "utf8"), "// source from the repaired revision\n");
+  assert.equal(await readFile(join(buildDir, result.workspace, migrationFile), "utf8"), migrationSource);
+  assert.equal(await digestPackage(base.source), base.sourceDigest);
+
+  await writeFile(join(base.buildDir, "spec.md"), "Changed parent document after the update.\n");
+  await writeFile(options.specPath, "Changed submitted document after the update.\n");
+  const inspection = JSON.parse((await run("inspect", ["--build", result.buildId])).stdout);
+  assert.deepEqual(inspection, result);
+  assert.deepEqual(await readFile(join(buildDir, inspection.inputs.baseSpec)), baseBytes);
+  assert.deepEqual(await readFile(join(buildDir, inspection.inputs.spec)), spec);
 });
 
 test("revise reports an unusable base before model work and retains the accepted spec for inspection", async t => {

@@ -203,6 +203,8 @@ node --env-file=.env.milestone3.local engine/cli.mjs revise --state-dir "$state_
 
 The build result identifies the base revision and its package and source digests. Use `inspect --build` to retrieve the outcome or add `--spec` to retrieve the accepted update submission. An unavailable base, a base with no retained source, or a mismatched digest produces a setup diagnostic and exits 1 before model work.
 
+Once the build reaches planning, `inputs.baseSpec` points to a retained copy of the base spec relative to the build directory. A submitted plan adds `interfaceChanges` and `migration` to the record so the caller can review what the update changes and how it handles existing data.
+
 ## Validate the specifications
 
 With the OpenSpec CLI on your path, run these commands from the repository root. Each prints the name of the validated spec or change and exits zero on success.

@@ -195,7 +195,8 @@ export async function resolveRevisionBase(stateDir, revisionId) {
     if (await digestPackage(sourceDir) !== sourceDigest) {
       throw new Error("The retained source differs from the source of the passing attempt.");
     }
-    return { buildId, revisionId, packageDir, packageDigest, sourceDir, sourceDigest };
+    const spec = await readBuildFile(join(buildDirectory(stateDir, buildId), "spec.md"));
+    return { buildId, revisionId, packageDir, packageDigest, sourceDir, sourceDigest, spec };
   } catch (error) {
     throw new Error(`Cannot use base revision ${JSON.stringify(revisionId)}. ${error.message}`, { cause: error });
   }

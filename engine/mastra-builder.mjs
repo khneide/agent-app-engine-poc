@@ -11,7 +11,12 @@ const planSchema = z.object({
   design: nonemptyText,
   tasks: z.union([nonemptyText, z.array(nonemptyText).min(1)]),
 }).strict();
+const revisionPlanSchema = planSchema.extend({
+  interfaceChanges: nonemptyText.describe("Describe the changes to client-visible behavior and how existing callers are affected."),
+  migration: nonemptyText.describe("Describe the migration for existing records or explain why the existing data can be used as stored."),
+});
 export const builderPlanSchema = z.union([clarificationSchema, planSchema]);
+export const revisionBuilderPlanSchema = z.union([clarificationSchema, revisionPlanSchema]);
 
 const pathSchema = z.object({ path: nonemptyText });
 
@@ -32,7 +37,7 @@ function inputTools(workspace) {
   };
 }
 
-function sourceTools(workspace) {
+function sourceReadTools(workspace) {
   return {
     list_source: createTool({
       id: "list_source",
@@ -46,6 +51,12 @@ function sourceTools(workspace) {
       inputSchema: pathSchema,
       execute: ({ path }) => workspace.readSource(path),
     }),
+  };
+}
+
+function sourceTools(workspace) {
+  return {
+    ...sourceReadTools(workspace),
     write_source: createTool({
       id: "write_source",
       description: "Create or replace a generated source file. Pass the entire file as text and use a relative path under a source directory declared by the package contract.",
@@ -77,8 +88,17 @@ function sourceTools(workspace) {
 }
 
 function modelInputs(workspace) {
-  const { spec, contract, skills } = workspace.inputs;
-  return `Accepted specification\n${spec}\n\nPackage contract\n${contract}\n\nStack guidance\n${skills.map(skill => skill.path).join("\n")}`;
+  const { spec, contract, skills, baseRevisionId, baseSpec } = workspace.inputs;
+  const base = baseRevisionId
+    ? `\n\nBase revision ${baseRevisionId}\nThe source workspace starts with the verified app source. The prior accepted specification is available through read_input at ${baseSpec}.`
+    : "";
+  return `Accepted specification\n${spec}\n\nPackage contract\n${contract}\n\nStack guidance\n${skills.map(skill => skill.path).join("\n")}${base}`;
+}
+
+const migrationGuidance = "Keep the base migration files intact. If existing data needs to be transformed, add a new versioned migration that preserves records.";
+
+function planNotes({ interfaceChanges, migration }) {
+  return interfaceChanges ? `\n\nClient-visible changes\n${interfaceChanges}\n\nMigration plan\n${migration}` : "";
 }
 
 function providerFailure(provider, error) {
@@ -187,6 +207,7 @@ export function createMastraBuilder({ env = process.env, fetch: fetchModel } = {
   return {
     identity: { provider, model: modelName, settings: config.recordedSettings },
     async plan({ workspace }) {
+      const revising = Boolean(workspace.inputs.baseRevisionId);
       let submitted;
       const submit = outcome => {
         const accepted = submitted === undefined;
@@ -195,10 +216,13 @@ export function createMastraBuilder({ env = process.env, fetch: fetchModel } = {
       };
       const tools = {
         ...inputTools(workspace),
+        ...(revising && sourceReadTools(workspace)),
         submit_plan: createTool({
           id: "submit_plan",
-          description: "Submit the design and implementation tasks for this build.",
-          inputSchema: planSchema,
+          description: revising
+            ? "Submit the design, implementation tasks, client-visible changes, and migration plan for this revision."
+            : "Submit the design and implementation tasks for this build.",
+          inputSchema: revising ? revisionPlanSchema : planSchema,
           execute: submit,
         }),
         request_clarification: createTool({
@@ -208,28 +232,36 @@ export function createMastraBuilder({ env = process.env, fetch: fetchModel } = {
           execute: submit,
         }),
       };
+      const instructions = revising
+        ? `Read the prior spec and the relevant existing source. Compare the two specifications. Plan targeted changes that preserve existing records and behaviors the revised spec retains. ${migrationGuidance} Use submit_plan with the design, tasks, client-visible changes, and migration plan, or request_clarification with one material question. Make exactly one submission. If tool calls are unavailable, return only a JSON object with nonempty strings "design", "tasks", "interfaceChanges", and "migration", or only a JSON object with a single string "question".`
+        : `Once you have enough information, call submit_plan with the design and implementation tasks, or call request_clarification with one material question. Make exactly one submission. If tool calls are unavailable, return only a JSON object with Markdown strings "design" and "tasks", or only a JSON object with a single string "question".`;
       const text = await generate(`${modelInputs(workspace)}
 
-Read only the skill materials directly relevant to planning storage, routes, and the declared surfaces. Once you have enough information, call submit_plan with the design and implementation tasks, or call request_clarification with one material question. Make exactly one submission. If tool calls are unavailable, return only a JSON object with Markdown strings "design" and "tasks", or only a JSON object with a single string "question".`, tools, "plan", {
+Read only the skill materials directly relevant to planning storage, routes, and the declared surfaces. ${instructions}`, tools, "plan", {
         completed: () => submitted !== undefined,
         submissionTools: ["submit_plan", "request_clarification"],
       });
       if (submitted) return submitted;
       const json = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
       try {
-        return builderPlanSchema.parse(JSON.parse(json));
+        return (revising ? revisionBuilderPlanSchema : builderPlanSchema).parse(JSON.parse(json));
       } catch {
-        throw new Error("The builder did not return a valid design and task list or a clarification question.");
+        throw new Error(revising
+          ? "The builder did not return a valid revision plan with interface changes and migration intent, or a clarification question."
+          : "The builder did not return a valid design and task list or a clarification question.");
       }
     },
-    async implement({ workspace, design, tasks }) {
+    async implement({ workspace, design, tasks, interfaceChanges, migration }) {
+      const instructions = workspace.inputs.baseRevisionId
+        ? `Read and edit the relevant files in the seeded source workspace. Use replace_source for targeted edits. ${migrationGuidance}`
+        : "Read the relevant skill files and implement the plan from empty source. Use write_source to create each complete app file.";
       await generateCandidate(`${modelInputs(workspace)}
 
-Design\n${design}\n\nTasks\n${tasks}
+Design\n${design}\n\nTasks\n${tasks}${planNotes({ interfaceChanges, migration })}
 
-Read the relevant skill files and implement the plan from empty source. Use write_source to create each complete app file.`, workspace, "implement");
+${instructions}`, workspace, "implement");
     },
-    async repair({ workspace, design, tasks, failure }) {
+    async repair({ workspace, design, tasks, interfaceChanges, migration, failure }) {
       const repeat = [];
       if (failure.previousAttempt?.sameSource) repeat.push("The last repair submitted identical source.");
       if (failure.previousAttempt?.sameDiagnostic) repeat.push("The last repair left the same verification failure.");
@@ -237,9 +269,9 @@ Read the relevant skill files and implement the plan from empty source. Use writ
 
       await generateCandidate(`${modelInputs(workspace)}
 
-Design\n${design}\n\nTasks\n${tasks}\n\nVerification diagnostic\n${JSON.stringify(failure, null, 2)}
+Design\n${design}\n\nTasks\n${tasks}${planNotes({ interfaceChanges, migration })}\n\nVerification diagnostic\n${JSON.stringify(failure, null, 2)}
 
-${repeat.length ? repeat.join(" ") + "\n\n" : ""}Repair the observed failure with the smallest necessary edits and keep behaviors that already pass. Read the relevant source, then use replace_source for targeted changes without rewriting the whole file. Use write_source for new files or complete rewrites and delete_source for obsolete files.`, workspace, "repair");
+${repeat.length ? repeat.join(" ") + "\n\n" : ""}Repair the observed failure with the smallest necessary edits and keep behaviors that already pass. Read the relevant source, then use replace_source for targeted changes without rewriting the whole file. Use write_source for new files or complete rewrites and delete_source for obsolete files.${workspace.inputs.baseRevisionId ? " " + migrationGuidance : ""}`, workspace, "repair");
     },
   };
 }

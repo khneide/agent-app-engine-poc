@@ -7,7 +7,7 @@ import { z } from "zod";
 import { publishRevision, resolveRevisionBase, writeBuildRecord } from "./build.mjs";
 import { createBuilderWorkspace } from "./builder-workspace.mjs";
 import { createAttemptVerifier } from "./generation-attempt.mjs";
-import { builderPlanSchema, createMastraBuilder } from "./mastra-builder.mjs";
+import { builderPlanSchema, createMastraBuilder, revisionBuilderPlanSchema } from "./mastra-builder.mjs";
 
 const phaseSchema = z.object({ phase: z.enum(["ready", "repair", "done"]) });
 const ready = { phase: "ready" };
@@ -70,6 +70,7 @@ export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, m
       await save({
         inputs: {
           spec: "spec.md",
+          ...(base && { baseSpec: join("inputs", workspace.inputs.baseSpec) }),
           packageContract: "inputs/package-contract.md",
           skills: workspace.inputs.skills,
         },
@@ -78,14 +79,19 @@ export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, m
       activeBuilder = builder ?? createMastraBuilder();
       const { provider, model, settings } = activeBuilder.identity;
       await save({ stage: "planning", model: { provider, model, ...(settings && { settings }) } });
-      plan = builderPlanSchema.parse(await activeBuilder.plan({ workspace }));
+      const planSchema = base ? revisionBuilderPlanSchema : builderPlanSchema;
+      plan = planSchema.parse(await activeBuilder.plan({ workspace }));
       if ("question" in plan) {
         await save({ status: "needs-clarification", question: plan.question });
         return done;
       }
       await writeFile(join(buildDir, "design.md"), `${plan.design}\n`, { mode: 0o600, flag: "wx" });
       await writeFile(join(buildDir, "tasks.md"), `${tasksMarkdown(plan.tasks)}\n`, { mode: 0o600, flag: "wx" });
-      await save({ design: "design.md", tasks: "tasks.md" });
+      await save({
+        design: "design.md",
+        tasks: "tasks.md",
+        ...(base && { interfaceChanges: plan.interfaceChanges, migration: plan.migration }),
+      });
       return ready;
     },
   });
