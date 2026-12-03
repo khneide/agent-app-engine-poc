@@ -19,6 +19,7 @@
 
 ## Proposed implementation choices
 
+- For milestone 4, seed the builder from the named revision's passing source snapshot and give the independent runner both packages. A fresh installation can pass even when a candidate loses access to existing records. Use the local foreground deployment's stop/start lifecycle with an expected-base check and a recoverable copy of the stopped app's data. [Update design](../openspec/changes/revise-used-app/design.md)
 - Start with a hand-authored acceptance runner and a known-good reference app. Keep verification independent of code generation. Automatic conversion of arbitrary scenarios into executable checks is a separate experiment.
 - Reuse the same checked package for preview and deployment, with a disposable data directory for the preview. The client decides when a user sees a preview and when to deploy.
 

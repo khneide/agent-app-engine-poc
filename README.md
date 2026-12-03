@@ -6,6 +6,8 @@ Milestone 1 established the hand-built workout reference and independent browser
 
 Milestone 2 proved the local package lifecycle. The engine validates a submitted OpenSpec, verifies a prepared package, and deploys the tested revision with durable data for each app. [Lifecycle clean-checkout results](openspec/changes/prove-package-lifecycle/evidence.md)
 
+Milestone 3 generated a workout revision that passed the independent browser and MCP checks. Milestone 4 will use an existing revision and its records to test a change to the weekly summary. [Generation results](openspec/changes/generate-app-package/evidence.md#mcp-transport-verification) · [Milestone 4 implementation tasks](openspec/changes/revise-used-app/tasks.md)
+
 ## Project guide
 
 | Document | Use it to answer |
@@ -187,7 +189,9 @@ openspec validate app-build --type spec --strict --no-interactive
 openspec validate establish-reference-package --type change --strict --no-interactive
 openspec validate prove-package-lifecycle --type change --strict --no-interactive
 openspec validate generate-app-package --type change --strict --no-interactive
+openspec validate revise-used-app --type change --strict --no-interactive
 (cd examples/workout-tracker && openspec validate workout-tracking --type spec --strict --no-interactive)
+(cd examples/workout-tracker/revisions/by-exercise && openspec validate workout-tracking --type spec --strict --no-interactive)
 ```
 
 The example has its own OpenSpec root so it can be submitted as input to the engine. These checks validate the documents' structure. The milestones add executable checks against a running package. [OpenSpec CLI](https://github.com/Fission-AI/OpenSpec/blob/main/docs/cli.md)

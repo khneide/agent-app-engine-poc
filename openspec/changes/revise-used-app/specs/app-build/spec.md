@@ -1,0 +1,55 @@
+## ADDED Requirements
+
+### Requirement: Generate an update from a passing revision
+The service SHALL accept a complete revised specification and a named base revision for generation. It SHALL start the builder from a private copy of the base revision's verified application source and retain the base identity and accepted inputs with the update build.
+
+#### Scenario: Revise the source that produced the deployed package
+- **GIVEN** a generated passing revision with a retained source snapshot
+- **WHEN** a caller submits a valid revised spec and names that revision as the base
+- **THEN** planning can read the base and revised specs and the exact source of the passing attempt
+- **AND** edits and repairs affect only the new workspace
+- **AND** inspection identifies the parent, its package and source digests, and the accepted revised spec
+
+#### Scenario: The base cannot supply verified source
+- **GIVEN** a valid revised specification
+- **WHEN** the named base is unpublished, has no retained source, or fails its package or source digest check
+- **THEN** the service returns an inspectable diagnostic identifying the unusable base before invoking the builder or runner
+
+### Requirement: Verify an update over base-created data
+The service SHALL provide the independent update runner with isolated launchers for the base and candidate and disposable storage for testing the transition. It SHALL publish the candidate only after the full runner passes and the tested package identity is confirmed.
+
+#### Scenario: A fresh installation passes but existing records become inaccessible
+- **GIVEN** the runner has written records through the base app and stopped it
+- **WHEN** the candidate passes clean-install checks but fails a scenario on the same disposable data
+- **THEN** the update attempt records the failure and its diagnostic
+- **AND** each permitted repair repeats the complete verification with fresh disposable data
+- **AND** exhaustion leaves the build without a deployable revision
+
+## MODIFIED Requirements
+
+### Requirement: Update an existing deployment
+The service SHALL apply a passing update only when the target's current revision and the candidate's recorded parent match the caller's expected base. It SHALL preserve existing app records through compatible updates. A change that transforms stored records SHALL specify the migration and include it in the verified package.
+
+#### Scenario: Updated behavior runs over earlier data
+- **GIVEN** a user has entered data under the current revision and stopped the local app
+- **WHEN** a compatible update based on that revision is deployed with the matching expected base
+- **THEN** the new behavior is available against the previously entered records
+- **AND** the target records the new revision after the tested package reaches readiness
+- **AND** stopping and reapplying that revision preserves the records exactly once
+
+#### Scenario: A newer revision is already live
+- **GIVEN** the deployed revision has changed since a caller prepared an update
+- **WHEN** the caller requests deployment using the stale base revision
+- **THEN** the service reports a conflict identifying the expected and current revisions
+- **AND** the newer revision continues serving the app and its existing data
+
+#### Scenario: The candidate was built from a different parent
+- **GIVEN** the caller names the target's current revision as the expected base
+- **WHEN** the requested revision was built from another base or carries no parent
+- **THEN** the service rejects the replacement before starting the package or changing the target
+
+#### Scenario: Update startup fails after changing data
+- **GIVEN** a passing update is starting against a stopped app with user records
+- **WHEN** startup changes stored data and fails before readiness
+- **THEN** the service reports the failure and retains the prior revision as current
+- **AND** restarting the prior revision recovers the records as they were before the update
