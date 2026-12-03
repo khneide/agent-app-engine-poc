@@ -20,4 +20,4 @@
 ## 4. Record the live result
 
 - [x] 4.1 Document prerequisites, supported command syntax, observable outcomes, and diagnostics in the README. From a clean checkout, use a verified generated base and the revised workout submission for a live model update. Deploy to a fresh test app populated under the base and exercise the upgrade and stale conflict through the normal entry points.
-- [ ] 4.2 Run the README strict validations and full deterministic suite. Record live and deterministic evidence separately, including the model, parent and child package and source digests, attempts, migration decision, and the results on pre-update data. Keep runtime artifacts in the build state.
+- [x] 4.2 Run the README strict validations and full deterministic suite. Record live and deterministic evidence separately, including the model, parent and child package and source digests, attempts, migration decision, and the results on pre-update data. Keep runtime artifacts in the build state.

@@ -6,7 +6,7 @@ Milestone 1 established the hand-built workout reference and independent browser
 
 Milestone 2 proved the local package lifecycle. The engine validates a submitted OpenSpec, verifies a prepared package, and deploys the tested revision with durable data for each app. [Lifecycle clean-checkout results](openspec/changes/prove-package-lifecycle/evidence.md)
 
-Milestone 3 generated a workout revision that passed the independent browser and MCP checks. Milestone 4 will use an existing revision and its records to test a change to the weekly summary. [Generation results](openspec/changes/generate-app-package/evidence.md#mcp-transport-verification) · [Milestone 4 implementation tasks](openspec/changes/revise-used-app/tasks.md)
+Milestone 3 generated a workout revision that passed the independent browser and MCP checks. Milestone 4 updated that app over existing records and verified the new weekly breakdown and stale update handling. [Generation results](openspec/changes/generate-app-package/evidence.md#mcp-transport-verification) · [Milestone 4 verification](openspec/changes/revise-used-app/evidence.md)
 
 ## Project guide
 
