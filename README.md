@@ -80,6 +80,14 @@ Use the same prerequisites to run those checks plus the MCP transport checks. Th
 acceptance/workout-tracker/check-with-transport --package "$PWD/examples/workout-tracker/reference"
 ```
 
+To check the [per-exercise revision](examples/workout-tracker/revisions/by-exercise/openspec/specs/workout-tracking/spec.md), provide the package used before the update and a prepared candidate with the new summary. Use the same browser, Node.js, and temporary storage prerequisites.
+
+```sh
+acceptance/workout-tracker/check-update --package "$candidate_package" --base-package "$base_package"
+```
+
+The runner prints the original five `PASS` lines, then three more for retained history and totals after an upgrade and restart, the effect of a second squat working set, and the zero totals for empty and warm-up-only weeks. It logs the original records through the base app and keeps the transition data disposable. A failure exits nonzero and reports the scenario, check phase, and expected and observed behavior.
+
 Run the lifecycle regression checks with `node --test acceptance/workout-tracker/lifecycle.test.mjs`. They exercise data reuse, scenario isolation, and shutdown after errors using disposable launchers. The hanging launcher takes about 35 seconds to reach its readiness and shutdown deadlines.
 
 ## Build and deploy a tested revision

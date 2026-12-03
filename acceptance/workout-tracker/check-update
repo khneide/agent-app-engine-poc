@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+import { runChecksWithTransport } from "./checks.mjs";
+
+let packages;
+try {
+  const { values } = parseArgs({ options: {
+    package: { type: "string" },
+    "base-package": { type: "string" },
+  } });
+  if (!values.package || !values["base-package"]) throw new Error("Both packages are required.");
+  packages = values;
+} catch (error) {
+  console.error(`Usage: acceptance/workout-tracker/check-update --package <directory> --base-package <directory>\n${error.message}`);
+  process.exitCode = 2;
+}
+
+if (packages) {
+  try {
+    await runChecksWithTransport(packages.package);
+    const { runWorkoutUpdateChecks } = await import("./update.mjs");
+    await runWorkoutUpdateChecks(packages["base-package"], packages.package);
+  } catch (error) {
+    console.error(`FAIL ${error.message}`);
+    process.exitCode = 1;
+  }
+}

@@ -6,15 +6,16 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { withScenario } from "./lifecycle.mjs";
 
 export const week = "2026-11-30";
-const nextWeek = "2026-12-07";
+export const nextWeek = "2026-12-07";
 const date = "2026-12-01";
 const bench = [[date, "bench press", "8", "working", "135.5 lb"]];
-const mixed = [
+export const mixed = [
   [date, "squat", "5", "working", "60 kg"],
   [date, "row", "10", "working", "—"],
   [date, "squat", "12", "warm-up", "0 kg"],
 ];
 const fields = ["Date", "Exercise", "Repetitions", "Set type", "Weight"];
+const breakdownFields = ["Exercise", "Working sets"];
 const timeout = 5000;
 const pageTextLimit = 320;
 
@@ -89,7 +90,7 @@ function sortRows(rows) {
   return [...rows].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 
-async function visibleHistory(page) {
+async function visibleHistory(page, exactText) {
   const table = page.getByRole("table", { name: "Set history", exact: true });
   if (!await table.isVisible()) {
     if (await page.getByText(/no (?:sets|entries)\b/i).isVisible()) return [];
@@ -102,18 +103,21 @@ async function visibleHistory(page) {
   const values = [];
   for (const row of await rows.all()) {
     const cells = await row.getByRole("cell").or(row.getByRole("rowheader")).allInnerTexts();
-    values.push(columns.map(index => cells[index]?.trim().toLowerCase()));
+    values.push(columns.map(index => {
+      const text = cells[index]?.trim();
+      return exactText ? text : text?.toLowerCase();
+    }));
   }
   return sortRows(values);
 }
 
-export async function expectHistory(page, monday, sets) {
-  await expectVisible(`history for ${monday} (${fields.join(", ")})`, sortRows(sets), () => visibleHistory(page));
+export async function expectHistory(page, monday, sets, { exactText = false } = {}) {
+  await expectVisible(`history for ${monday} (${fields.join(", ")})`, sortRows(sets), () => visibleHistory(page, exactText));
 }
 
-export async function logSets(page, sets) {
-  await viewWeek(page, week);
-  const submitted = [];
+export async function logSets(page, sets, { monday = week, existing = [] } = {}) {
+  await viewWeek(page, monday);
+  const submitted = [...existing];
   for (const entry of sets) {
     const [day, exercise, repetitions, type, weight] = entry;
     await page.getByLabel("Date", { exact: true }).fill(day);
@@ -125,7 +129,7 @@ export async function logSets(page, sets) {
     if (unit) await page.getByLabel("Weight unit", { exact: true }).selectOption({ label: unit });
     await page.getByRole("button", { name: "Log set", exact: true }).click();
     submitted.push(entry);
-    await expectHistory(page, week, submitted);
+    await expectHistory(page, monday, submitted);
   }
 }
 
@@ -137,7 +141,27 @@ export async function expectBrowserTotal(page, monday, count) {
   });
 }
 
-export async function expectMcpTotal(baseURL, monday, count, phase) {
+export async function expectBrowserBreakdown(page, monday, counts) {
+  const table = page.getByRole("table", { name: "Working sets by exercise", exact: true });
+  const expected = sortRows(Object.entries(counts).map(([name, count]) => [name, String(count)]));
+  await expectVisible(`Working sets by exercise for ${monday} to be`, expected, async () => {
+    if (!await table.isVisible()) return "no visible Working sets by exercise table";
+    const headers = (await table.getByRole("columnheader").allInnerTexts()).map(text => text.trim());
+    const columns = breakdownFields.map(name => headers.indexOf(name));
+    if (headers.length !== breakdownFields.length || columns.includes(-1)) return { headers };
+    const rows = table.getByRole("row").filter({ hasNot: page.getByRole("columnheader") });
+    const values = [];
+    for (const row of await rows.all()) {
+      if (!await row.isVisible()) return "hidden working-set breakdown row";
+      const cells = await row.getByRole("cell").or(row.getByRole("rowheader")).allInnerTexts();
+      if (cells.length !== breakdownFields.length) return { cells };
+      values.push(columns.map(index => cells[index].trim()));
+    }
+    return sortRows(values);
+  });
+}
+
+export async function expectMcpTotal(baseURL, monday, count, phase, countsByExercise) {
   const deadline = AbortSignal.timeout(timeout);
   const transport = new StreamableHTTPClientTransport(new URL("/mcp", baseURL), {
     fetch: (url, init) => fetch(url, {
@@ -159,8 +183,12 @@ export async function expectMcpTotal(baseURL, monday, count, phase) {
     } while (cursor && !names.includes("weeklyTotals"));
     if (!names.includes("weeklyTotals")) throw new Error(JSON.stringify(names));
     expected = `weeklyTotals for ${monday} to return structuredContent.workingSets = ${count}`;
+    if (countsByExercise !== undefined) {
+      expected += ` and structuredContent.workingSetsByExercise = ${JSON.stringify(countsByExercise)}`;
+    }
     const result = await client.callTool({ name: "weeklyTotals", arguments: { weekStarting: monday } }, undefined, { signal: deadline });
-    if (result.isError || result.structuredContent?.workingSets !== count) {
+    if (result.isError || result.structuredContent?.workingSets !== count
+        || (countsByExercise !== undefined && !isDeepStrictEqual(result.structuredContent.workingSetsByExercise, countsByExercise))) {
       throw new Error(JSON.stringify(result));
     }
   } catch (error) {

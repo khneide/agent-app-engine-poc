@@ -1,19 +1,13 @@
 #!/usr/bin/env node
-import { withScenario } from "./lifecycle.mjs";
+import { runPackageChecks } from "./checks.mjs";
 
 const args = process.argv.slice(2);
 if (args.length !== 2 || args[0] !== "--package" || !args[1]) {
   console.error("Usage: acceptance/workout-tracker/check --package <directory>");
   process.exitCode = 2;
 } else {
-  const scenario = "Package starts and restarts";
   try {
-    await withScenario(args[1], scenario, async (app) => {
-      await app.restart();
-    });
-    console.log(`PASS ${scenario} (launcher)`);
-    const { runWorkoutChecks } = await import("./workouts.mjs");
-    await runWorkoutChecks(args[1]);
+    await runPackageChecks(args[1]);
   } catch (error) {
     console.error(`FAIL ${error.message}`);
     process.exitCode = 1;

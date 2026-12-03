@@ -53,7 +53,8 @@ async function recentPocketBaseErrors(dataDir) {
   }
 }
 
-// Each callback gets a ready package. Restart preserves its URL and storage.
+// Each callback gets a ready package. Restart preserves its URL and storage,
+// with an optional replacement package.
 export async function withScenario(packageDir, name, exercise) {
   const failures = [];
   let dataDir, port, current;
@@ -84,9 +85,10 @@ export async function withScenario(packageDir, name, exercise) {
     await startPackage();
     await exercise({
       baseURL: current.baseURL,
-      async restart() {
+      async restart(nextPackageDir = packageDir) {
         current.assertRunning();
         await stopPackage();
+        packageDir = nextPackageDir;
         await startPackage();
       },
     });
