@@ -218,17 +218,24 @@ node engine/cli.mjs deploy --state-dir "$state_dir" --revision "$revision_id" \
 
 ### Build from an existing revision
 
-Use the generation prerequisites and provider configuration above. Set `state_dir` to the directory containing the passing generated base, `revision_id` to that revision ID, and `update_runner` to a trusted executable that accepts the base and candidate package arguments.
+Use the generation prerequisites and provider configuration above. Set `provider_env` to the path of your ignored provider configuration file, `state_dir` to the directory containing the passing generated base, and `revision_id` to that revision ID. For a fresh trial, use a separate state directory with a copy of the base build artifacts and an unused app ID. The trusted runner receives `--package` for the candidate and `--base-package` for the base.
 
 ```sh
-node --env-file=.env.milestone3.local engine/cli.mjs revise --state-dir "$state_dir" \
-  --base-revision "$revision_id" --runner "$update_runner" \
-  --spec examples/workout-tracker/revisions/by-exercise/openspec/specs/workout-tracking/spec.md
+node --env-file="$provider_env" engine/cli.mjs revise --state-dir "$state_dir" \
+  --base-revision "$revision_id" --runner acceptance/workout-tracker/check-update \
+  --spec examples/workout-tracker/revisions/by-exercise/openspec/specs/workout-tracking/spec.md \
+  > "$state_dir/update.json"
 ```
 
-The build result identifies the base revision and its package and source digests. Use `inspect --build` to retrieve the outcome or add `--spec` to retrieve the accepted update submission. An unavailable base, a base with no retained source, or a mismatched digest produces a setup diagnostic and exits 1 before model work.
+A passing workout update exits zero and records eight `PASS` lines under `verification.stdout`. The build result identifies the base revision and its package and source digests. Use `inspect --build` to retrieve the attempts and diagnostics or add `--spec` to retrieve the accepted update submission. An unavailable base, a base with no retained source, or a mismatched digest produces a setup diagnostic and exits 1 before model work.
 
 Once the build reaches planning, `inputs.baseSpec` points to a retained copy of the base spec relative to the build directory. A submitted plan adds `interfaceChanges` and `migration` to the record so the caller can review what the update changes and how it handles existing data.
+
+### Verify the update on a used app
+
+Deploy the base to a fresh app ID and [log the three workout sets](#run-the-workout-reference-package) dated 2026-12-01. Confirm three history rows and a weekly total of two. Stop the base and build the update with the command above. Read `revisionId` from `update.json` and [apply the tested update](#apply-a-tested-update) to that same app ID with the original revision as `--expected-base`.
+
+The upgraded app shows the same history, weights and total. The new table lists one working set each for squat and row. Call `weeklyTotals` over MCP for 2026-11-30 and check `structuredContent` for `{"workingSets":2,"workingSetsByExercise":{"squat":1,"row":1}}`. While the update is serving, repeat the conditional deployment with the old base and confirm the conflict names the running revision. Restart with ordinary deployment of the new revision and check the history and breakdown again.
 
 ## Validate the specifications
 
