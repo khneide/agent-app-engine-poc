@@ -1,5 +1,11 @@
 # Local service and ChatGPT consumer
 
+## Consumer skill
+
+Package the [design-app skill](../../../clients/chatgpt/skills/design-app/SKILL.md) for the consuming agent alongside its MCP connection. Its entry point contains the decision criteria and a short OpenSpec outline. Two worked specifications show a new headless app and a revision used through a browser. The agent uses the skill before deciding to submit. The service accepts the same spec from any client and owns the independent executable checks.
+
+Evaluate the skill on requests from domains outside its examples. Give fresh conversations the same starting apps, user prompts, and answers to clarifying questions, with and without the skill. Record the action taken, any unnecessary build or duplicate app, and whether the submitted spec covers the intended inputs, surfaces, and expected results. For the live trial, exercise the user's original requests against the running app from a fresh chat and compare outcomes with expectations recorded before the build.
+
 ## Public interface
 
 Run a local service on the generation engine's supported macOS host. Give it a persistent state directory and one Streamable HTTP endpoint at `/mcp`. Keep package processes on loopback. Use the same validator, workflow, verifier, and deployment functions as the local commands. A separate REST API can be added when a consumer needs it.

@@ -1,0 +1,38 @@
+## ADDED Requirements
+
+### Requirement: Choose when to create an app
+The ChatGPT consumer SHALL include a skill that considers the user's intent, the value of a durable or independently usable tool, and the capabilities of relevant existing apps. It SHALL distinguish suggesting an app from acting on a request or delegation to create one.
+
+#### Scenario: A direct answer completes the task
+- **WHEN** the user asks how many pages per day it takes to finish 180 pages in six days
+- **THEN** the agent answers 30 and makes no build or deployment call
+
+#### Scenario: A recurring problem suggests an app
+- **GIVEN** the user describes repeatedly losing structured records across conversations and has not delegated creation
+- **WHEN** the agent identifies a useful tracking app
+- **THEN** it explains the concrete benefit without submitting a build
+
+#### Scenario: A deployed app already provides the requested behavior
+- **GIVEN** an existing app has a declared write operation matching the user's request
+- **WHEN** the user asks the agent to record another entry there
+- **THEN** the agent discovers and uses that operation on the existing app without submitting a build
+
+#### Scenario: The user requests a new durable capability
+- **GIVEN** the user asks the agent to build a log that they can query in later conversations and no suitable app exists
+- **WHEN** the desired operations and outcomes are clear
+- **THEN** the agent submits a spec for a new app without requiring the user to write the OpenSpec or provide tests
+
+### Requirement: Specify observable behavior from the user's workflow
+The skill SHALL guide the agent to produce a complete, strict OpenSpec whose requirements and examples describe the user's intended actions on the requested surfaces. It SHALL resolve material ambiguity using conversation context or one focused question at a time. Each promised agent action SHALL have a discoverable operation with inputs, effect, and observable result.
+
+#### Scenario: Two possible counting rules give different answers
+- **GIVEN** the user requests an annual reading total and has left the treatment of rereads unclear
+- **WHEN** the agent asks how two completions of one title should count and the user says two
+- **THEN** the spec describes a write to record each completion and a read that returns 2 for those two completions in the same year
+- **AND** a fresh consumer can rehearse both actions from the specified operations and example results
+
+#### Scenario: A change applies to data already in use
+- **GIVEN** the user requests a new behavior in an existing app and its live operations do not provide it
+- **WHEN** the agent prepares the revision
+- **THEN** it retrieves the deployed revision's accepted spec and submits a complete revised spec with that base revision ID
+- **AND** the spec includes an observable example of the changed behavior on a record created under the base while retaining applicable earlier requirements

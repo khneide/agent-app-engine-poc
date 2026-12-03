@@ -15,8 +15,14 @@
 - [ ] 3.1 Discover live app tools and validate their effects and schemas. Exercise a real MCP read and write, invalid arguments, a write through the read tool, a UI-only package, and discovery of revised operations through the same client connection.
 - [ ] 3.2 Carry a request ID through each app write and store the receipt with its effect. Exercise concurrent identical writes, a lost response, replay after restart, and a conflicting reuse. Verify the stored record count through an independent read.
 
-## 4. Prove the consumer experience
+## 4. Deliver the consumer skill
 
-- [ ] 4.1 Document the service start command, prerequisites, state directory, no-auth tunnel connection, and observable results in the README. Exercise the normal entry point from a clean workspace. Run the strict OpenSpec validations and deterministic engine and acceptance tests.
-- [ ] 4.2 Run a live ChatGPT conversation against one registered service. Choose a previously unseen domain and submit only a behavioral spec. Build and deploy it, discover and use an app-specific write, and independently observe the result. Keep the generated code and checks as produced.
-- [ ] 4.3 Restart the service and open a fresh chat. Rediscover the app and read the same data. Request an update that applies to an existing record, deploy it to the same app, and exercise the changed behavior. Record the tool calls, exact before/after results, and whether ChatGPT requested any confirmations.
+- [x] 4.1 Author the [consumer skill](../../../clients/chatgpt/skills/design-app/SKILL.md) with creation criteria, existing-app discovery, a spec outline, and worked creation and revision examples from two domains.
+- [ ] 4.2 Package the skill for ChatGPT alongside the MCP connection. In a fresh chat, verify that an ordinary creation or revision request activates the instructions and can use the tools.
+- [ ] 4.3 Compare fresh conversations with and without the skill on held-out requests covering a direct answer, suggestion, existing operation, creation, and revision. Include a consequential ambiguity and a request whose answer is already clear. Compare tool calls and resulting behavior against the user's intended outcome.
+
+## 5. Prove the consumer experience
+
+- [ ] 5.1 Document the service start command, prerequisites, state directory, no-auth tunnel connection, skill setup, and observable results in the README. Exercise the normal entry point from a clean workspace. Run the strict OpenSpec validations and deterministic engine and acceptance tests.
+- [ ] 5.2 Run a live ChatGPT conversation with the skill and one registered service. Choose a previously unseen domain and record the user's intended outcomes before submission. Have ChatGPT author and submit the spec, build and deploy the app, discover and use an app-specific write, and independently observe the result. Keep the generated code and checks as produced.
+- [ ] 5.3 Restart the service and open a fresh chat. Rediscover the app and read the same data. Request an update that applies to an existing record, deploy it to the same app, and exercise the changed behavior. Record the tool calls, exact before/after results, and whether ChatGPT requested any confirmations.
