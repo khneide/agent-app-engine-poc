@@ -13,7 +13,7 @@ The consuming agent is the product designer. For example, a wellness agent may d
 3. The service exercises the actual package against acceptance checks using disposable data. A passing build yields a revision identifying the exact tested package. The build record links the source, spec, and results.
 4. A separate deployment operation starts that revision with the app's durable data. Initial user content is written through normal app operations. An update uses the prior revision and its source as the starting point.
 
-The proposed HTTP interface is `POST /v1/builds` with an OpenSpec document, `GET /v1/builds/{id}` for results, and `POST /v1/apps` with a passing revision ID to create a deployment. The first milestones can exercise these contracts as local functions or commands. The endpoint names are provisional.
+The first four milestones exercise these contracts as local functions and commands. For the first remote consumer, the [milestone 5 proposal](../openspec/changes/serve-agent-apps/proposal.md) uses one MCP connection from ChatGPT for builds, deployment, and calls to running apps. The original REST sketch (`POST /v1/builds`, `GET /v1/builds/{id}`, and `POST /v1/apps`) remains an option for a later HTTP client.
 
 ## Success evidence
 

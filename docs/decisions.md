@@ -23,6 +23,8 @@
 - For milestone 4, seed the builder from the named revision's passing source snapshot and give the independent runner both packages. A fresh installation can pass even when a candidate loses access to existing records. [Update design](../openspec/changes/revise-used-app/design.md)
 - Start with a hand-authored acceptance runner and a known-good reference app. Keep verification independent of code generation. Automatic conversion of arbitrary scenarios into executable checks is a separate experiment.
 - Reuse the same checked package for preview and deployment, with a disposable data directory for the preview. The client decides when a user sees a preview and when to deploy.
+- For milestone 5, derive and freeze executable checks from each submitted OpenSpec before the builder starts. The external caller supplies only the spec for a new build. This extends verification to domains without a hand-authored runner. [Build requirements](../openspec/changes/serve-agent-apps/specs/app-build/spec.md)
+- Give ChatGPT one Streamable HTTP MCP connection for builds and app operations. A discovery proxy reads each deployed app's own tool list. ChatGPT can deploy a passing build or update by default and find the same app in a later conversation. Test over a private tunnel with a single local user. [Service design](../openspec/changes/serve-agent-apps/design.md)
 
 ## Product direction for later experiments
 

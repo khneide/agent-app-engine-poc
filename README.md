@@ -247,6 +247,7 @@ openspec validate establish-reference-package --type change --strict --no-intera
 openspec validate prove-package-lifecycle --type change --strict --no-interactive
 openspec validate generate-app-package --type change --strict --no-interactive
 openspec validate revise-used-app --type change --strict --no-interactive
+openspec validate serve-agent-apps --type change --strict --no-interactive
 (cd examples/workout-tracker && openspec validate workout-tracking --type spec --strict --no-interactive)
 (cd examples/workout-tracker/revisions/by-exercise && openspec validate workout-tracking --type spec --strict --no-interactive)
 ```
