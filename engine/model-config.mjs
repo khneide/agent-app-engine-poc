@@ -6,11 +6,7 @@ const providerDefaults = {
   ollama: { baseURL: "http://127.0.0.1:11434/v1" },
 };
 
-const stageDefaults = {
-  plan: { maxSteps: 12, totalMs: 300_000 },
-  implement: { maxSteps: 32, totalMs: 720_000 },
-  repair: { maxSteps: 24, totalMs: 600_000 },
-};
+const minuteMs = 60_000;
 
 const controlledRequestFields = new Set([
   "api_key", "authorization", "headers", "base_url", "endpoint", "url",
@@ -87,9 +83,14 @@ export function readModelConfig(env) {
   const baseURL = provider === "openai"
     ? defaults.baseURL
     : localEndpoint(env.APP_ENGINE_MODEL_BASE_URL?.trim() || defaults.baseURL);
-  const maxOutputTokens = numberSetting(env, "APP_ENGINE_MODEL_MAX_OUTPUT_TOKENS", { min: 1, integer: true, fallback: 12_000 });
+  const omlx = provider === "omlx";
+  const maxOutputTokens = numberSetting(env, "APP_ENGINE_MODEL_MAX_OUTPUT_TOKENS", {
+    min: 1, integer: true, fallback: omlx ? 32_768 : 12_000,
+  });
   const maxRetries = numberSetting(env, "APP_ENGINE_MODEL_MAX_RETRIES", { min: 0, integer: true, fallback: 0 });
-  const stepMs = numberSetting(env, "APP_ENGINE_MODEL_STEP_TIMEOUT_MS", { min: 1, integer: true, fallback: 240_000 });
+  const stepMs = numberSetting(env, "APP_ENGINE_MODEL_STEP_TIMEOUT_MS", {
+    min: 1, integer: true, fallback: (omlx ? 60 : 4) * minuteMs,
+  });
   const temperature = numberSetting(env, "APP_ENGINE_MODEL_TEMPERATURE", { min: 0, max: 2 });
   const topP = numberSetting(env, "APP_ENGINE_MODEL_TOP_P", { min: 0, max: 1 });
   const effort = reasoningEffort(env, provider);
@@ -106,6 +107,11 @@ export function readModelConfig(env) {
     if (topP !== undefined) extraBody.top_p = topP;
   }
 
+  const stageDefaults = {
+    plan: { maxSteps: 12, totalMs: (omlx ? 90 : 5) * minuteMs },
+    implement: { maxSteps: 32, totalMs: (omlx ? 120 : 12) * minuteMs },
+    repair: { maxSteps: 24, totalMs: (omlx ? 90 : 10) * minuteMs },
+  };
   const stages = Object.fromEntries(Object.entries(stageDefaults).map(([stage, fallback]) => {
     const prefix = `APP_ENGINE_${stage.toUpperCase()}`;
     return [stage, {

@@ -1,5 +1,10 @@
 import { createOpenAI } from "@ai-sdk/openai";
+import { Agent } from "undici";
 import { readModelConfig } from "./model-config.mjs";
+
+// A non-streaming oMLX response can take longer than fetch's five-minute
+// header timeout. Mastra's per-call and stage deadlines bound its abort signal.
+const omlxDispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
 
 export function providerFailure(provider, error) {
   // Provider error bodies can echo request headers, prompts, or secrets.
@@ -26,7 +31,10 @@ export function createMastraModel({ env = process.env, fetch: fetchModel } = {})
       // The SDK owns the request and credentials. Add only the configured body
       // fields that its protocol adapter does not expose.
       const body = hasExtras ? JSON.stringify({ ...JSON.parse(options.body), ...extraBody }) : options.body;
-      return request(url, { ...options, body, redirect: "error" });
+      return request(url, {
+        ...options, body, redirect: "error",
+        ...(provider === "omlx" && { dispatcher: omlxDispatcher }),
+      });
     },
   });
   const model = provider === "openai" ? client.responses(modelName) : client.chat(modelName);

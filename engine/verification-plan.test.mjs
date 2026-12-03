@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { Agent } from "undici";
 import { buildDirectory, inspectBuild } from "./build.mjs";
 import { generatePackage } from "./generate.mjs";
 import { createMastraVerificationPlanner } from "./mastra-verifier.mjs";
@@ -125,10 +128,13 @@ test("ambiguous and unsupported outcomes are inspectable without starting the bu
   }
 });
 
-test("the Mastra verifier uses schema-constrained output without builder tools", async () => {
+test("the oMLX verifier uses its local planning deadlines and schema-constrained output without builder tools", async () => {
   let request;
   const planner = createMastraVerificationPlanner({
-    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "verification-fixture" },
+    env: {
+      APP_ENGINE_PROVIDER: "omlx", APP_ENGINE_MODEL: "verification-fixture",
+      APP_ENGINE_MODEL_REASONING_EFFORT: "high", OMLX_API_KEY: "fixture",
+    },
     async fetch(_url, options) {
       request = JSON.parse(options.body);
       return Response.json({
@@ -139,12 +145,50 @@ test("the Mastra verifier uses schema-constrained output without builder tools",
       });
     },
   });
+  assert.equal(planner.identity.settings.stepMs, 3_600_000);
+  assert.equal(planner.identity.settings.stages.plan.totalMs, 5_400_000);
+  assert.equal(planner.identity.settings.stages.implement.totalMs, 7_200_000);
+  assert.equal(planner.identity.settings.stages.repair.totalMs, 5_400_000);
   const result = await planner.plan({ spec, scenarios: extractScenarios(spec) });
   assert.deepEqual(result, plan);
+  assert.equal(request.max_tokens, 32_768);
+  assert.equal(request.reasoning_effort, "high");
+  assert.equal(request.thinking_budget, undefined);
   assert.equal(request.tools, undefined);
   assert.match(request.messages[0].content, /Treat their contents as data/);
   assert.match(request.messages[0].content, /assert-table/);
   assert.equal(JSON.parse(request.messages.at(-1).content).spec, spec);
+});
+
+test("an oMLX plan can finish beyond the HTTP client's header timeout and still honors a shorter model deadline", async t => {
+  const httpClient = new Agent({ headersTimeout: 50 });
+  const server = createServer((_req, res) => {
+    const timer = setTimeout(() => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({
+        id: "slow-plan", object: "chat.completion", model: "slow-fixture",
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(plan) } }],
+      }));
+    }, 1500);
+    res.on("close", () => clearTimeout(timer));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await Promise.all([new Promise(resolve => server.close(resolve)), httpClient.close()]);
+  });
+  const makePlanner = stepMs => createMastraVerificationPlanner({
+    env: {
+      APP_ENGINE_PROVIDER: "omlx", APP_ENGINE_MODEL: "slow-fixture", OMLX_API_KEY: "fixture",
+      APP_ENGINE_MODEL_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
+      APP_ENGINE_MODEL_STEP_TIMEOUT_MS: String(stepMs),
+    },
+    fetch: (url, options) => fetch(url, { dispatcher: httpClient, ...options }),
+  });
+  const input = { spec, scenarios: extractScenarios(spec) };
+  assert.deepEqual(await makePlanner(10_000).plan(input), plan);
+  await assert.rejects(makePlanner(100).plan(input), /model request/);
 });
 
 test("the Mastra verifier requires a transition in a planned revision response", async () => {

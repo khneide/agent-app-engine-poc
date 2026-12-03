@@ -14,6 +14,13 @@ For a new public build the service SHALL require only the behavioral OpenSpec. A
 - **THEN** the build reports `needs-clarification` with the scenario and the question before implementation
 - **AND** the caller can submit a clarified spec as a new build while the original input and outcome remain inspectable
 
+#### Scenario: Allow time for local oMLX verification planning
+- **GIVEN** the operator selects oMLX and leaves the output-token, thinking, and time budgets unset
+- **WHEN** the service starts verification planning
+- **THEN** the planner allows one hour per model call and ninety minutes for the planning stage
+- **AND** the call requests up to 32,768 output tokens and lets the model allocate them between reasoning and its response
+- **AND** the build records the effective output and time limits with the verification planner settings
+
 #### Scenario: The verifier cannot exercise a requirement
 - **WHEN** a scenario is clear but the verifier cannot exercise a required surface or express the assertion
 - **THEN** the build reports the unsupported scenario and reason before invoking the builder
