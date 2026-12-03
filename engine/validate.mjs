@@ -42,8 +42,7 @@ function readReport({ stdout, stderr, code }) {
   return item;
 }
 
-export async function validateSubmission(specPath) {
-  const bytes = await readFile(specPath);
+export async function validateSubmissionBytes(bytes) {
   const root = await mkdtemp(join(tmpdir(), "app-engine-spec-"));
   try {
     const specDir = join(root, "openspec", "specs", specId);
@@ -54,4 +53,8 @@ export async function validateSubmission(specPath) {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+}
+
+export async function validateSubmission(specPath) {
+  return validateSubmissionBytes(await readFile(specPath));
 }

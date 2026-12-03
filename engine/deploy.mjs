@@ -31,18 +31,53 @@ export class DeploymentConflictError extends Error {
   }
 }
 
-function checkExpectedBase(appId, expectedBase, currentRevision) {
+export function checkExpectedBase(appId, expectedBase, currentRevision) {
   if (expectedBase !== undefined && currentRevision !== undefined && currentRevision !== expectedBase) {
     throw new DeploymentConflictError({ appId, expectedBase, currentRevision });
   }
 }
 
-export async function deployRevision({ stateDir, revisionId, appId, port, signal, expectedBase }) {
+export function validateAppId(appId) {
   if (typeof appId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,254}$/.test(appId)) {
     throw new Error("The app ID must start with a lowercase ASCII letter or digit and contain only lowercase ASCII letters, digits, hyphens, or underscores (up to 255 characters).");
   }
+}
+
+export async function deployedRevision({ stateDir, appId }) {
+  validateAppId(appId);
+  const appsDir = resolve(stateDir, "apps");
+  const appDir = join(appsDir, appId);
+  try {
+    await requireDirectory(appsDir);
+    await requireDirectory(appDir);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  return currentRevisionAt(join(appDir, "revision"));
+}
+
+function missingTarget(appId) {
+  return new Error(`App ${appId} has no deployed revision. Deploy its base before applying an update.`);
+}
+
+export function checkDeploymentTarget({ appId, expectedBase, currentRevision, revisionId, baseRevisionId }) {
+  if (expectedBase !== undefined) {
+    if (currentRevision === undefined) throw missingTarget(appId);
+    checkExpectedBase(appId, expectedBase, currentRevision);
+    if (baseRevisionId !== expectedBase) {
+      const parent = baseRevisionId ? `was built from ${baseRevisionId}` : "has no recorded base";
+      throw new Error(`Revision ${revisionId} ${parent}. The update must be built from ${expectedBase}.`);
+    }
+  } else if (currentRevision !== undefined && currentRevision !== revisionId) {
+    throw new Error(`App ${appId} uses revision ${currentRevision}. Specify the expected base to deploy a different revision.`);
+  }
+}
+
+export async function deployRevision({ stateDir, revisionId, appId, port, signal, expectedBase }) {
+  validateAppId(appId);
   if (typeof port === "string" && /^[0-9]+$/.test(port)) port = Number(port);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
     throw new Error("The deployment port must be an integer from 1 through 65535.");
   }
   if (expectedBase !== undefined && (typeof expectedBase !== "string" || !expectedBase)) {
@@ -58,7 +93,6 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
   const lockDir = join(appDir, ".running");
   const revisionPath = join(appDir, "revision");
 
-  const missingTarget = () => new Error(`App ${appId} has no deployed revision. Deploy its base before applying an update.`);
   if (expectedBase === undefined) {
     await ensureDirectory(appsDir);
     await ensureDirectory(appDir);
@@ -67,7 +101,7 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
       await requireDirectory(appsDir);
       await requireDirectory(appDir);
     } catch (error) {
-      if (error.code === "ENOENT") throw missingTarget();
+      if (error.code === "ENOENT") throw missingTarget(appId);
       throw error;
     }
   }
@@ -89,16 +123,7 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
   let runtime, update;
   try {
     const deployedRevision = await currentRevisionAt(revisionPath);
-    if (expectedBase !== undefined) {
-      if (deployedRevision === undefined) throw missingTarget();
-      checkExpectedBase(appId, expectedBase, deployedRevision);
-      if (baseRevisionId !== expectedBase) {
-        const parent = baseRevisionId ? `was built from ${baseRevisionId}` : "has no recorded base";
-        throw new Error(`Revision ${revisionId} ${parent}. The update must be built from ${expectedBase}.`);
-      }
-    } else if (deployedRevision !== undefined && deployedRevision !== revisionId) {
-      throw new Error(`App ${appId} uses revision ${deployedRevision}. Specify the expected base to deploy a different revision.`);
-    }
+    checkDeploymentTarget({ appId, expectedBase, currentRevision: deployedRevision, revisionId, baseRevisionId });
 
     await recoverAppUpdate(appDir, deployedRevision);
     if (expectedBase !== undefined) {
@@ -127,7 +152,9 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
       appId,
       revisionId,
       baseURL: runtime.baseURL,
+      port: runtime.port,
       dataDir,
+      assertRunning: runtime.assertRunning,
       wait: () => finished,
       async stop() {
         try {

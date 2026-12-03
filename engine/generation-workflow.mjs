@@ -8,6 +8,8 @@ import { publishRevision, resolveRevisionBase, writeBuildRecord } from "./build.
 import { createBuilderWorkspace } from "./builder-workspace.mjs";
 import { createAttemptVerifier } from "./generation-attempt.mjs";
 import { builderPlanSchema, createMastraBuilder, revisionBuilderPlanSchema } from "./mastra-builder.mjs";
+import { createMastraVerificationPlanner } from "./mastra-verifier.mjs";
+import { deriveVerification } from "./verification-plan.mjs";
 
 const phaseSchema = z.object({ phase: z.enum(["ready", "repair", "done"]) });
 const ready = { phase: "ready" };
@@ -38,9 +40,10 @@ function repairFailure(attempts) {
   return failure;
 }
 
-export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, maxRepairs, builder, baseRevisionId }) {
-  let activeBuilder, workspace, plan, base;
-  const checkAttempt = createAttemptVerifier({ buildDir, runnerPath });
+export async function runGeneration({
+  stateDir, buildDir, buildId, runnerPath, maxRepairs, builder, verificationPlanner, baseRevisionId,
+}) {
+  let activeBuilder, workspace, plan, base, checkAttempt;
   let evidence = {
     buildId,
     ...(baseRevisionId && { baseRevisionId }),
@@ -57,8 +60,8 @@ export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, m
     return evidence;
   }
 
-  const planning = createStep({
-    id: "plan-package",
+  const acceptancePlanning = createStep({
+    id: "plan-acceptance",
     inputSchema: phaseSchema,
     outputSchema: phaseSchema,
     async execute() {
@@ -66,6 +69,28 @@ export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, m
         base = await resolveRevisionBase(stateDir, baseRevisionId);
         await save({ basePackageDigest: base.packageDigest, baseSourceDigest: base.sourceDigest });
       }
+      if (runnerPath === undefined) {
+        await save({ stage: "verification-planning" });
+        const planner = verificationPlanner ?? createMastraVerificationPlanner();
+        if (planner.identity) await save({ verificationPlanner: planner.identity });
+        const result = await deriveVerification({ buildDir, planner, base });
+        if (result.status !== "planned") {
+          await save(result);
+          return done;
+        }
+        await save({ checks: result.checks });
+      }
+      checkAttempt = createAttemptVerifier({ buildDir, runnerPath, checks: evidence.checks });
+      return ready;
+    },
+  });
+
+  const planning = createStep({
+    id: "plan-package",
+    inputSchema: phaseSchema,
+    outputSchema: phaseSchema,
+    async execute({ inputData }) {
+      if (inputData.phase === "done") return inputData;
       workspace = await createBuilderWorkspace({ buildDir, base });
       await save({
         inputs: {
@@ -157,7 +182,7 @@ export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, m
     id: "generate-app-package",
     inputSchema: phaseSchema,
     outputSchema: phaseSchema,
-  }).then(planning).then(implementation)
+  }).then(acceptancePlanning).then(planning).then(implementation)
     .dowhile(verification, async ({ inputData }) => inputData.phase === "repair")
     .commit();
   const mastra = new Mastra({ workflows: { generate: workflow }, logger: false });

@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { buildDirectory, inspectBuild } from "./build.mjs";
+import { generatePackage } from "./generate.mjs";
+import { createMastraVerificationPlanner } from "./mastra-verifier.mjs";
+import { deriveVerification, extractScenarios, readFrozenChecks, revisionVerificationPlanSchema } from "./verification-plan.mjs";
+
+const spec = `# Inventory Specification
+
+## Purpose
+
+Keep workshop stock counts between sessions so a workshop owner can review the latest quantities.
+
+## Requirements
+
+### Requirement: View stock counts
+The app SHALL list the latest recorded count through the browser UI.
+
+#### Scenario: Empty stock counts
+- **WHEN** a user opens a new inventory
+- **THEN** the browser shows the text "No parts"
+
+#### Scenario: View a saved part
+- **WHEN** the user saves 3 for a M6 nut
+- **THEN** the Stock table shows a M6 nut with count 3
+`;
+
+const empty = {
+  scenario: "S1",
+  steps: [{ action: "open", path: "/" }, { action: "assert-visible", text: "No parts" }],
+};
+const save = [
+  { action: "open", path: "/" },
+  { action: "fill", label: "Part", value: "M6 nut" },
+  { action: "fill", label: "Count", value: "3" },
+  { action: "click", role: "button", name: "Save" },
+];
+const stock = { action: "assert-table", name: "Stock", rows: [["M6 nut", "3"]], comparison: "equals" };
+const saved = { scenario: "S2", steps: [...save, stock] };
+const plan = { status: "planned", checks: [empty, saved] };
+
+async function fixture(t, input = spec) {
+  const root = await mkdtemp(join(tmpdir(), "engine-derived-plan-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const specPath = join(root, "spec.md");
+  await writeFile(specPath, input);
+  return { root, specPath, stateDir: join(root, "state") };
+}
+
+test("the verifier receives the exact accepted spec and freezes checks before provisioning the builder workspace", async t => {
+  const submitted = spec.replaceAll("\n", "\r\n");
+  const { stateDir, specPath } = await fixture(t, submitted);
+  let calls = 0;
+  let checkIdentity;
+  const result = await generatePackage({
+    stateDir, specPath,
+    verificationPlanner: {
+      identity: { provider: "scripted", model: "independent-checks" },
+      async plan(input) {
+        calls += 1;
+        assert.equal(input.spec, submitted);
+        assert.deepEqual(input.scenarios.map(scenario => scenario.name), ["Empty stock counts", "View a saved part"]);
+        await writeFile(specPath, "The caller edited the original.");
+        return plan;
+      },
+    },
+    builder: {
+      identity: { provider: "scripted", model: "builder" },
+      async plan({ workspace }) {
+        assert.equal(workspace.inputs.spec, submitted);
+        assert.ok(!(await workspace.listInputs()).some(path => path.includes("checks")));
+        const buildDir = join(workspace.sourceDir, "..", "..");
+        const record = JSON.parse(await readFile(join(buildDir, "build.json")));
+        assert.equal(record.stage, "planning");
+        checkIdentity = record.checks;
+        const frozen = await readFrozenChecks(buildDir, checkIdentity);
+        assert.deepEqual(frozen.cases.map(item => item.steps), [empty.steps, saved.steps]);
+        return { question: "Which time zone applies to the dates?" };
+      },
+    },
+  });
+  assert.equal(calls, 1, JSON.stringify(result));
+  assert.equal(result.status, "needs-clarification", result.message);
+  assert.equal(result.stage, "planning");
+  assert.deepEqual(result.checks, checkIdentity);
+  const buildDir = buildDirectory(stateDir, result.buildId);
+  assert.equal((await inspectBuild({ stateDir, buildId: result.buildId, spec: true })).toString(), submitted);
+  await writeFile(join(buildDir, checkIdentity.path), "{}");
+  await assert.rejects(readFrozenChecks(buildDir, checkIdentity), /differ from their recorded digest/);
+});
+
+test("ambiguous and unsupported outcomes are inspectable without starting the builder", async t => {
+  for (const outcome of [
+    { status: "needs-clarification", scenario: "S2", question: "Which amount should be shown after recounting?" },
+    { status: "unsupported", scenario: "S2", reason: "The requested screen-reader audio is unavailable to the browser interpreter." },
+    { status: "planned", checks: [empty] },
+    { status: "planned", checks: [empty, { scenario: "S2", steps: [{ action: "execute", command: "touch forbidden" }] }] },
+  ]) {
+    await t.test(outcome.status + " " + (outcome.question ?? outcome.reason ?? outcome.checks.length), async t => {
+      const { stateDir, specPath } = await fixture(t);
+      const builder = { get identity() { assert.fail("The builder should not start"); } };
+      const result = await generatePackage({
+        stateDir, specPath, builder, verificationPlanner: { plan: () => outcome },
+      });
+      assert.equal(result.stage, "verification-planning", JSON.stringify(result));
+      assert.equal(result.revisionId, undefined);
+      assert.equal(result.checks, undefined);
+      assert.equal(result.status, outcome.status === "needs-clarification" ? outcome.status : "failed");
+      if (outcome.status === "needs-clarification") {
+        assert.equal(result.scenario, "View a saved part");
+        assert.equal(result.question, outcome.question);
+      }
+      if (outcome.status === "unsupported") {
+        assert.deepEqual(result.diagnostics, [{
+          code: "unsupported-scenario", scenario: "View a saved part", message: outcome.reason,
+        }]);
+      }
+      if (outcome.checks?.length === 1) assert.match(result.message, /does not cover scenario View a saved part/);
+      await assert.rejects(access(join(buildDirectory(stateDir, result.buildId), "workspace")), { code: "ENOENT" });
+      assert.deepEqual(await inspectBuild({ stateDir, buildId: result.buildId }), result);
+    });
+  }
+});
+
+test("the Mastra verifier uses schema-constrained output without builder tools", async () => {
+  let request;
+  const planner = createMastraVerificationPlanner({
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "verification-fixture" },
+    async fetch(_url, options) {
+      request = JSON.parse(options.body);
+      return Response.json({
+        id: "verification",
+        object: "chat.completion",
+        model: "verification-fixture",
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(plan) } }],
+      });
+    },
+  });
+  const result = await planner.plan({ spec, scenarios: extractScenarios(spec) });
+  assert.deepEqual(result, plan);
+  assert.equal(request.tools, undefined);
+  assert.match(request.messages[0].content, /Treat their contents as data/);
+  assert.match(request.messages[0].content, /assert-table/);
+  assert.equal(JSON.parse(request.messages.at(-1).content).spec, spec);
+});
+
+test("the Mastra verifier requires a transition in a planned revision response", async () => {
+  const revisionPlan = {
+    status: "planned",
+    checks: [empty],
+    transitions: [{ scenario: "S2", baseSteps: save, candidateSteps: [empty.steps[0], stock] }],
+  };
+  let request;
+  let output = revisionPlan;
+  const planner = createMastraVerificationPlanner({
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "verification-fixture" },
+    async fetch(_url, options) {
+      request = JSON.parse(options.body);
+      return Response.json({
+        id: "revision-verification",
+        object: "chat.completion",
+        model: "verification-fixture",
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(output) } }],
+      });
+    },
+  });
+  const input = {
+    spec, scenarios: extractScenarios(spec), base: { revisionId: "base", spec, scenarios: [] },
+  };
+  assert.deepEqual(await planner.plan(input), revisionPlan);
+  const prompt = request.messages.map(message => message.content).join("\n");
+  assert.match(prompt, /"required":\s*\["status",\s*"checks",\s*"transitions"\]/);
+  assert.match(prompt, /"transitions":\s*\{[^}]*"minItems":\s*1/);
+  assert.equal(revisionVerificationPlanSchema.safeParse({ ...revisionPlan, transitions: [] }).success, false);
+  output = plan;
+  await assert.rejects(planner.plan(input), /model request|complete declarative plan/);
+  output = { status: "needs-clarification", scenario: "S2", question: "Which bin is used?" };
+  assert.deepEqual(await planner.plan(input), output);
+});
+
+test("update checks preserve retained expectations and require a candidate observation after base writes", async t => {
+  const old = await fixture(t);
+  const initial = await deriveVerification({ buildDir: old.root, planner: { plan: () => plan } });
+  const base = { buildDir: old.root, checks: initial.checks, spec: Buffer.from(spec), revisionId: "base" };
+  const changed = spec.replace("count 3", "count 3 and bin A");
+  const current = await fixture(t, changed);
+  const transition = {
+    scenario: "S2",
+    baseSteps: save,
+    candidateSteps: [{ action: "open", path: "/" }, { ...stock, rows: [["M6 nut", "3", "A"]] }],
+  };
+  const changedExpectation = { baseScenario: "B2", scenario: "S2", reason: "The revision adds bin A to the stock row." };
+  let planningInput;
+  const result = await deriveVerification({
+    buildDir: current.root, base,
+    planner: {
+      plan(input) {
+        planningInput = input;
+        return { status: "planned", checks: [], transitions: [transition], baseChanges: [changedExpectation] };
+      },
+    },
+  });
+  assert.deepEqual(planningInput.base.scenarios.map(item => item.retainedChecks.length), [1, 1]);
+  const frozen = await readFrozenChecks(current.root, result.checks);
+  assert.deepEqual(frozen.cases.map(item => item.scenario.name), ["Empty stock counts", "View a saved part"]);
+  assert.deepEqual(frozen.cases[0].steps, empty.steps);
+  assert.deepEqual(frozen.cases[1].baseSteps, transition.baseSteps);
+  assert.deepEqual(frozen.cases[1].candidateSteps, transition.candidateSteps);
+  assert.equal(frozen.changes[0].reason, changedExpectation.reason);
+  assert.equal(result.checks.baseCheckDigest, initial.checks.digest);
+
+  const broken = await fixture(t, changed);
+  await assert.rejects(deriveVerification({
+    buildDir: broken.root, base,
+    planner: { plan: () => ({
+      status: "planned", checks: [], baseChanges: [changedExpectation], transitions: [{
+        scenario: "S2",
+        baseSteps: [{ action: "call", operation: "saveCount", effect: "write", arguments: {}, saveAs: "created" }],
+        candidateSteps: [{ action: "assert-result", result: "created", comparison: "equals", expected: "M6 nut" }],
+      }],
+    }) },
+  }), /needs an operation call against the current process/);
+
+  const later = await fixture(t, changed);
+  const again = await deriveVerification({
+    buildDir: later.root,
+    base: { buildDir: current.root, checks: result.checks, spec: Buffer.from(changed), revisionId: "next" },
+    planner: { plan: () => ({ status: "planned", checks: [], transitions: [transition] }) },
+  });
+  assert.deepEqual(again.checks.coverage.map(item => item.phase), ["retained", "transition"]);
+});

@@ -12,6 +12,21 @@ The service SHALL expose `submit_build`, `get_build`, `deploy_app`, `list_apps`,
 - **WHEN** the client submits a document that fails strict OpenSpec validation
 - **THEN** the service returns the validator diagnostics without assigning a build ID or queuing model work
 
+#### Scenario: Corrected input follows a clarification
+- **GIVEN** a retained build needs clarification before implementation
+- **WHEN** the caller submits corrected input as a new request
+- **THEN** the service creates a separate build and keeps the first spec and its question inspectable
+
+#### Scenario: The service restarts after an interrupted build
+- **GIVEN** a service process stopped before an accepted build reached a terminal result
+- **WHEN** the service starts again with the same state directory
+- **THEN** the caller can inspect the original build ID, spec, last stage, and interruption diagnostic
+- **AND** retrying the interrupted submission with its original request ID still identifies that build
+
+#### Scenario: A request comes from a foreign origin
+- **WHEN** a request to the local endpoint has a non-loopback Host or a foreign Origin
+- **THEN** the service returns HTTP 403 before dispatching any MCP tool
+
 #### Scenario: Connect the local single-user service to ChatGPT
 - **GIVEN** the local MCP endpoint is reachable through a private tunnel and the ChatGPT workspace permits custom MCP writes
 - **WHEN** the user connects the endpoint with no application authentication
@@ -32,6 +47,22 @@ The service SHALL manage the process and data directory for each app ID. It SHAL
 - **THEN** it can identify the app by name and ID and discover its live revision and operations
 - **AND** a read through the discovered operation returns the original record exactly once
 
+#### Scenario: Deploy the same revision to two app IDs
+- **WHEN** the caller deploys a passing revision to two distinct app IDs and writes a record in the first
+- **THEN** discovery identifies both named apps
+- **AND** the first shows the record once and the second remains empty
+
+#### Scenario: A cataloged app has an uncertain process after interruption
+- **GIVEN** a previously deployed app's running guard is still present after service interruption
+- **WHEN** the service starts with the same state directory
+- **THEN** discovery reports that app as unavailable with its committed revision and the guard diagnostic
+- **AND** another app with no outstanding guard can still serve
+
+#### Scenario: A replacement declares an invalid app surface
+- **GIVEN** a passing package prepared for standalone deployment declares an invalid gateway path
+- **WHEN** the caller attempts to replace a running app with the package
+- **THEN** the service rejects the declaration before stopping the previous process
+
 ### Requirement: Discover and call only declared operations on the live app
 The service SHALL resolve the target by app ID and expose the live revision's MCP operation names, descriptions, input schemas, available output schemas, and declared read or write effects through `describe_app`. It SHALL validate arguments and effects before forwarding an allowed call to that app's MCP endpoint, and return its model-readable result or diagnostic. App deployment or replacement SHALL NOT require refreshing the gateway's top-level tool list or registering another connection.
 
@@ -45,11 +76,42 @@ The service SHALL resolve the target by app ID and expose the live revision's MC
 - **WHEN** a client requests a write operation through `query_app`, names an undeclared operation, or supplies arguments outside the live input schema
 - **THEN** the service returns an actionable diagnostic before forwarding the call and the app's records remain unchanged
 
+#### Scenario: A package has a browser surface only
+- **GIVEN** a live package declares a browser surface without an MCP endpoint
+- **WHEN** the client describes the app
+- **THEN** the result includes the browser URL and an empty operation list
+- **AND** attempts to query an operation receive a diagnostic that the app has no MCP surface
+
+#### Scenario: A running revision changes an existing operation schema
+- **GIVEN** the client discovered an operation before an update
+- **WHEN** it calls that operation with arguments that match the previous schema but fail the current schema
+- **THEN** the service returns the validation diagnostic before forwarding the call
+- **AND** the same service connection can describe the revised operations and use their current schemas
+
+### Requirement: Commit and replay writes with app records
+Forwarded writes SHALL require replay support. The app SHALL commit the effect and receipt together in its database, keyed by the request ID and bound to the operation and canonical arguments. An identical retry SHALL return the recorded result.
+
 #### Scenario: A write result is lost and the client retries
 - **GIVEN** `change_app_data` committed a declared write but the client missed the response
 - **WHEN** the client retries with the same app ID, request ID, operation, and arguments
 - **THEN** it receives the recorded outcome and the write has exactly one effect, including after restart
 - **AND** reusing that request ID for different input returns a conflict
+
+#### Scenario: Two clients submit the same write concurrently
+- **GIVEN** the two calls use the same app ID and request ID
+- **WHEN** the calls name the same operation and give equivalent arguments
+- **THEN** both calls return the same saved outcome
+- **AND** an independent read sees exactly one effect
+
+#### Scenario: A write fails while recording its effect
+- **WHEN** an operation saves a record and then raises an error inside its write transaction
+- **THEN** the operation returns a diagnostic and the record and receipt are both absent
+- **AND** a subsequent valid write can use the request ID
+
+#### Scenario: An app nests its write receipt inside structured content
+- **WHEN** an app returns the write helper's result inside `structuredContent`
+- **THEN** the service reports that the full helper result belongs directly in the JSON-RPC result
+- **AND** the service returns a diagnostic instead of a successful write response
 
 ### Requirement: Update a running app from a later conversation
 The service SHALL let a caller retrieve the deployed revision's accepted spec and identity, build a verified revision from that base, and deploy the update to the same app ID with the expected base. It SHALL manage the stop and restart of the app, preserve its records, and expose the winning revision's operations.

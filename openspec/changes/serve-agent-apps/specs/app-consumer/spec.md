@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Choose when to create an app
-The ChatGPT consumer SHALL include a skill that considers the user's intent, the value of a durable or independently usable tool, and the capabilities of relevant existing apps. It SHALL distinguish suggesting an app from acting on a request or delegation to create one.
+The consumer SHALL include a skill that considers the user's intent, the value of a durable or independently usable tool, and the capabilities of relevant existing apps. It SHALL distinguish suggesting an app from acting on a request or delegation to create one.
 
 #### Scenario: A direct answer completes the task
 - **WHEN** the user asks how many pages per day it takes to finish 180 pages in six days
@@ -23,11 +23,11 @@ The ChatGPT consumer SHALL include a skill that considers the user's intent, the
 - **THEN** the agent submits a spec for a new app without requiring the user to write the OpenSpec or provide tests
 
 ### Requirement: Specify observable behavior from the user's workflow
-The skill SHALL guide the agent to produce a complete, strict OpenSpec whose requirements and examples describe the user's intended actions on the requested surfaces. It SHALL resolve material ambiguity using conversation context or one focused question at a time. Each promised agent action SHALL have a discoverable operation with inputs, effect, and observable result.
+The skill SHALL guide the agent to produce a complete, strict OpenSpec whose requirements and examples describe the user's intended actions on the requested surfaces. It SHALL guide the agent to resolve material ambiguity before submitting a build, using conversation context or one focused question at a time. Each promised agent action SHALL have a discoverable operation with inputs, effect, and observable result.
 
 #### Scenario: Two possible counting rules give different answers
 - **GIVEN** the user requests an annual reading total and has left the treatment of rereads unclear
-- **WHEN** the agent asks how two completions of one title should count and the user says two
+- **WHEN** the agent asks how two completions of one title should count before submitting a build and the user says two
 - **THEN** the spec describes a write to record each completion and a read that returns 2 for those two completions in the same year
 - **AND** a fresh consumer can rehearse both actions from the specified operations and example results
 
@@ -36,3 +36,16 @@ The skill SHALL guide the agent to produce a complete, strict OpenSpec whose req
 - **WHEN** the agent prepares the revision
 - **THEN** it retrieves the deployed revision's accepted spec and submits a complete revised spec with that base revision ID
 - **AND** the spec includes an observable example of the changed behavior on a record created under the base while retaining applicable earlier requirements
+
+### Requirement: Install the skill alongside the app service
+The consumer skill SHALL be available as a portable ChatGPT package, with an option to reference one registered private MCP connection. For the live milestone trials, Hermes SHALL use that same skill with one direct loopback connection to the app service.
+
+#### Scenario: Package a private connection for ChatGPT
+- **GIVEN** a registered ChatGPT app for the private gateway
+- **WHEN** the operator packages the skill with that app's registered ID
+- **THEN** the local plugin contains the skill and its examples and references that single app
+
+#### Scenario: An ordinary request activates the skill in a new conversation
+- **GIVEN** a fresh Hermes profile has the skill installed and one connection to the app service
+- **WHEN** the user requests an app with concrete behavior in a fresh conversation
+- **THEN** the agent loads the skill without an explicit mention and uses the gateway to request the build

@@ -21,7 +21,7 @@ async function availablePort(port) {
   return address.port;
 }
 
-export async function launchPackage({ packageDir, port = 0, dataDir, signal, isolated = false }) {
+export async function launchPackage({ packageDir, port = 0, dataDir, signal, isolated = false, env = process.env }) {
   signal?.throwIfAborted();
   port = await availablePort(port);
   signal?.throwIfAborted();
@@ -30,10 +30,11 @@ export async function launchPackage({ packageDir, port = 0, dataDir, signal, iso
   const command = isolated ? await isolatedLaunchCommand({ packageDir, port, dataDir }) : {
     executable: resolve(packageDir, "start"),
     args: ["--port", String(port), "--data-dir", resolve(dataDir)],
+    env,
   };
   const forwardsShutdown = !isolated && [
-    process.env.APP_ENGINE_CANDIDATE_LAUNCHER,
-    process.env.APP_ENGINE_BASE_LAUNCHER,
+    env.APP_ENGINE_CANDIDATE_LAUNCHER,
+    env.APP_ENGINE_BASE_LAUNCHER,
   ].includes(command.executable);
   signal?.throwIfAborted();
   const child = spawn(command.executable, command.args, {

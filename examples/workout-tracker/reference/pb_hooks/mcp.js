@@ -3,6 +3,7 @@ const versions = ["2025-11-25", "2025-06-18"];
 const weeklyTotals = {
     name: "weeklyTotals",
     description: "Count working sets from the given Monday through Sunday.",
+    annotations: { readOnlyHint: true },
     inputSchema: {
         type: "object",
         properties: { weekStarting: { type: "string", format: "date", description: "Monday in YYYY-MM-DD format." } },

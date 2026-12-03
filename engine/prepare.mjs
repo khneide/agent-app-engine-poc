@@ -13,6 +13,8 @@ const sourceFolders = ["pb_hooks", "pb_migrations", "pb_public"];
 const packageFiles = {
   "start": new URL("start", assetFiles),
   "pb_hooks/000-engine-local.pb.js": new URL("local.pb.js", assetFiles),
+  "pb_hooks/app-engine-write.js": new URL("write-receipt.js", assetFiles),
+  "pb_migrations/1000000001_engine_write_receipts.js": new URL("write-receipt-migration.js", assetFiles),
   "runtime/pocketbase": null,
   "runtime/LICENSE.md": null,
   "runtime/manifest.json": null,
@@ -32,6 +34,8 @@ export function findProvisionedPath(path) {
 }
 
 export const packageContract = `# Generated package contract
+
+Declare the public surfaces from the spec in pb_hooks/app-surfaces.json, such as {"browser":{"path":"/"},"mcp":{"path":"/mcp"}}. Include an entry only for an enabled surface. Use the actual user-facing browser entrance and the exact MCP endpoint path, each without a query or fragment. Default to / for the browser entrance and /mcp for the MCP endpoint when the spec leaves the paths open.
 
 Write app source under pb_hooks/, pb_migrations/, and pb_public/. The engine provides the launcher, PocketBase ${pins.pocketbase.version}, and HTMX ${pins.htmx.version}. Load HTMX from /htmx.min.js when needed. Leave these engine-provided files out of the source workspace:
 
@@ -59,7 +63,22 @@ If the caller declares an MCP surface, implement local Streamable HTTP MCP 2025-
 
 Handle \`initialize\` with the negotiated protocol version, server information, and the tools capability when exposing tools. Acknowledge \`notifications/initialized\` and other accepted notifications with \`return e.noContent(202)\` to send HTTP 202 with an empty body. [MCP lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
 
-For tools, return their names and input schemas from \`tools/list\` and dispatch \`tools/call\` using \`params.name\` and \`params.arguments\`. Put the result object described by the caller in \`result.structuredContent\`. Include its serialized JSON as text content for clients that need it. [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+For tools, return names, descriptions, and object input schemas from \`tools/list\`. Set \`annotations: { readOnlyHint: true }\` for a read and \`annotations: { readOnlyHint: false, idempotentHint: true }\` for a write using the receipt helper below. Use JSON Schema 2020-12 by default or declare draft-07 with \`$schema\`. Keep schema references self-contained. Dispatch \`tools/call\` using \`params.name\` and \`params.arguments\`. Put the result object in \`result.structuredContent\` and include its serialized JSON as text content. An advertised output schema must match every successful structured result. [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+Wrap every MCP write with the provided receipt helper. In the tool-call dispatcher, use this pattern, adapting the collection, fields, and result to the spec:
+
+\`\`\`javascript
+const writes = require(__hooks + "/app-engine-write.js");
+const result = writes.apply(event.app, params, (txApp, args) => {
+    const record = new Record(txApp.findCollectionByNameOrId("entries"));
+    record.set("title", args.title);
+    txApp.save(record);
+    return { id: record.id };
+});
+return event.json(200, { jsonrpc: "2.0", id, result });
+\`\`\`
+
+Pass the original MCP \`params\`, including \`_meta\`. The helper handles the gateway request ID and stores the callback's result. The returned object is the complete MCP tool result, including \`content\`, \`structuredContent\`, and receipt \`_meta\` on success. Return that object directly as the JSON-RPC \`result\` using the request's \`id\`. Validate domain input and throw on failure before returning a successful result. Catch a thrown transaction error in the dispatcher and send it as an MCP tool result with \`isError: true\`. Use \`txApp\` for every database read and write in the callback. Keep the callback synchronous and put only database effects inside it. The engine provisions the private \`app_engine_write_receipts\` collection. Leave that collection and the helper's result metadata under engine control. Browser routes can keep using their ordinary form handling.
 `;
 
 export async function prepareRuntimeAssets({ assetDir, signal }) {

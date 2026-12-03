@@ -2,18 +2,29 @@ import { buildDirectory, recordSubmission } from "./build.mjs";
 
 export const defaultMaxRepairs = 2;
 
-async function buildGeneratedPackage({ stateDir, specPath, runnerPath, maxRepairs = defaultMaxRepairs, builder }, baseRevisionId) {
+export function validateRepairLimit(maxRepairs) {
   if (!Number.isSafeInteger(maxRepairs) || maxRepairs < 0) {
     throw new Error("The repair limit must be a nonnegative safe integer.");
   }
+}
 
+export async function generateAcceptedSubmission({
+  stateDir, submission, runnerPath, maxRepairs = defaultMaxRepairs, builder, verificationPlanner,
+}) {
+  const { buildId, baseRevisionId } = submission;
+  const buildDir = buildDirectory(stateDir, buildId);
+  const { runGeneration } = await import("./generation-workflow.mjs");
+  return runGeneration({ stateDir, buildDir, buildId, runnerPath, maxRepairs, builder, verificationPlanner, baseRevisionId });
+}
+
+async function buildGeneratedPackage({
+  stateDir, specPath, runnerPath, maxRepairs = defaultMaxRepairs, builder, verificationPlanner,
+}, baseRevisionId) {
+  validateRepairLimit(maxRepairs);
   const submission = await recordSubmission({ stateDir, specPath, baseRevisionId });
   if (submission.status !== "accepted") return submission;
 
-  const { buildId } = submission;
-  const buildDir = buildDirectory(stateDir, buildId);
-  const { runGeneration } = await import("./generation-workflow.mjs");
-  return runGeneration({ stateDir, buildDir, buildId, runnerPath, maxRepairs, builder, baseRevisionId });
+  return generateAcceptedSubmission({ stateDir, submission, runnerPath, maxRepairs, builder, verificationPlanner });
 }
 
 export function generatePackage(options) {

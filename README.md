@@ -237,6 +237,102 @@ Deploy the base to a fresh app ID and [log the three workout sets](#run-the-work
 
 The upgraded app shows the same history, weights and total. The new table lists one working set each for squat and row. Call `weeklyTotals` over MCP for 2026-11-30 and check `structuredContent` for `{"workingSets":2,"workingSetsByExercise":{"squat":1,"row":1}}`. While the update is serving, repeat the conditional deployment with the old base and confirm the conflict names the running revision. Restart with ordinary deployment of the new revision and check the history and breakdown again.
 
+## Serve builds over MCP
+
+Use macOS with `/usr/bin/sandbox-exec`, Node.js 22.13+ with npm, Python 3.8+, writable temporary storage, and `openspec` on `PATH`. Run `npm ci` at the repository root and configure a model provider in an ignored environment file. Generation uses curl to fetch pinned runtime assets unless you supply `APP_ENGINE_RUNTIME_ASSETS`. For specs with browser scenarios, also run `npx playwright install --only-shell chromium` from the repository root. [Provider configuration and runtime assets](#generate-and-verify-a-package)
+
+Start the service from the repository root. The state directory holds accepted specs, frozen checks, and verified packages under `builds/`, the managed app catalog under `app-catalog/`, and deployed revisions and user records under `apps/`. Save the path and reuse it on restart. Use a private, writable directory and substitute a free port if 8787 is in use.
+
+```sh
+service_state="$(mktemp -d "${TMPDIR:-/tmp}/app-engine-service.XXXXXX")"
+node --env-file=.env.milestone3.local engine/cli.mjs serve --state-dir "$service_state" --port 8787
+```
+
+The service prints `{"status":"ready","url":"http://127.0.0.1:8787/mcp"}` and waits for Streamable HTTP MCP requests on loopback. Connect a client using the URL it prints. On a fresh state directory, `list_apps` returns `{"apps":[]}`.
+
+Call `submit_build` with `spec` as a complete OpenSpec document. A valid submission returns `status: "accepted"` and a `buildId` while generation runs. Invalid input returns diagnostics. Use `get_build` to inspect progress, retrieve the exact accepted spec with `includeSpec: true`, and obtain the passing `revisionId` or the clarification or failure diagnostic. A valid `baseRevisionId` starts a revision. Reuse `requestId` when retrying identical input and choose a new one after correcting the spec. Stop the service with Ctrl-C or SIGTERM. It finishes accepted builds before exiting.
+
+After a build passes, call `deploy_app` with the passing `revisionId`, a new `appId`, and an optional display `name`. A ready deployment returns the app identity and a `browserURL` when its package declares a browser surface. Use `list_apps` to find named apps and `describe_app` to see the current revision, build ID, and declared surfaces. A graceful restart stops and reopens managed apps from the same state directory. Loopback browser URLs can change after restart. When applying an update, use the same app ID and pass the live revision as `expectedBase`. If startup fails, the service reports the failure and attempts to resume the prior revision with its restored data.
+
+`describe_app` also returns live operation names, descriptions, schemas, and read or write effects. Pass the `appId`, operation name, and matching `arguments` to `query_app` for reads or `change_app_data` for writes. Include a `requestId` on writes. Successful calls return `status: "ok"` and the app result under `result`. An app with only a browser surface has an empty operation list. The service validates operation calls against the app's current schema, so a revision takes effect on the existing connection.
+
+If a write reply is lost, retry with the same app, operation, arguments, and request ID. The app stores its receipt with the change and returns the original result, including after a service restart. A different valid write using the same request ID returns `status: "conflict"` with `code: "request-id-conflict"`. Writes through the gateway require the app operation to declare replay support.
+
+Run `node --test engine/service.test.mjs` to exercise the loopback MCP entry point with deterministic planner and builder responses. The tests check a passing generation and update, replay and conflict, clarification and resubmission, and recovery after interruption.
+
+After preparing the workout reference and installing the [acceptance dependencies](#check-a-workout-package), run the [full deterministic test suite](#generate-and-verify-a-package). Its service acceptance tests cover restart, app isolation, a stale update, restoration after a failed migration, schema validation, and durable write receipts against real PocketBase packages. For the SQLite diagnostic checks, use a native `sqlite3` with JSON support on `PATH`.
+
+### Connect ChatGPT through a private tunnel
+
+Use a ChatGPT workspace that permits custom MCP apps and their write actions. Create or select a Secure MCP Tunnel in Platform tunnel settings and associate it with that workspace. Creating a tunnel requires Tunnels **Read** and **Manage** permissions. Selecting the tunnel and running its client require **Read** and **Use**. Install `tunnel-client` from the official release and run it on the host that can reach the loopback gateway. [Tunnel settings](https://platform.openai.com/settings/organization/tunnels) · [Tunnel client releases](https://github.com/openai/tunnel-client/releases/latest) · [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+
+Export the tunnel runtime key as `CONTROL_PLANE_API_KEY` and set `CONTROL_PLANE_TUNNEL_ID` to your tunnel ID. The key authenticates the tunnel client to OpenAI. The gateway expects no application credential. In a second terminal, initialize a named no-auth profile using the URL printed by the service, check the profile, and leave the client running.
+
+```sh
+tunnel-client init --sample sample_mcp_remote_no_auth --profile app-engine \
+  --tunnel-id "$CONTROL_PLANE_TUNNEL_ID" --mcp-server-url http://127.0.0.1:8787/mcp
+tunnel-client doctor --profile app-engine --explain
+tunnel-client run --profile app-engine
+```
+
+When the tunnel is ready, open ChatGPT on the web. In **Plugins**, select **Add custom MCP server**, choose **Tunnel** under **Connection**, and select your tunnel. Choose **No authentication**, review the connection, and create one plugin. Its tool list should show `submit_build`, `get_build`, `deploy_app`, `list_apps`, `describe_app`, `query_app`, and `change_app_data`. Use this registration for the private skill package below. [ChatGPT custom MCP setup](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+
+### Package the ChatGPT skill
+
+With Python 3.8 or newer, run this command from the repository root. It prints the path of a new ZIP containing the root `plugin.json`, the design skill, and both examples.
+
+```sh
+skill_output="$(mktemp -d "${TMPDIR:-/tmp}/app-engine-skill.XXXXXX")"
+python3 clients/chatgpt/package-skill.py archive "$skill_output/agent-app-engine.zip"
+```
+
+For the private ChatGPT setup, set `registered_app_id` to the app ID from the plugin URL. The local package command accepts the `plugin_asdk_app_…` value from the URL and writes the matching `asdk_app_…` ID in `.app.json`.
+
+```sh
+python3 clients/chatgpt/package-skill.py private "$skill_output/agent-app-engine" \
+  --app-id "$registered_app_id"
+```
+
+Add the resulting folder to a local marketplace and install it in ChatGPT desktop. Its manifest references the one registered gateway as `app-engine`. The ZIP is a standalone skill package. Use the folder for the private connection because the public upload does not import existing private app registrations. [Local plugin setup](https://developers.openai.com/plugins/build/plugins#create-and-test-a-plugin-locally-with-an-mcp-server) · [App reference validation](https://developers.openai.com/plugins/deploy/submission-errors#mcp-server-reference-errors)
+
+Run `python3 clients/chatgpt/test-package-skill.py` to check reproducible archives, the bundled examples, and the private app mapping.
+
+### Use the skill with Hermes
+
+Install Hermes and make `hermes` available on `PATH`. From the repository root, use a disposable profile and the gateway URL printed by `serve`. The example uses port 8787. Export the local model name, base URL, and provider credential in this shell. This example uses the oMLX variables from [Generate and verify a package](#generate-and-verify-a-package). The profile references those variables without storing their values.
+
+```sh
+consumer_state="$(mktemp -d "${TMPDIR:-/tmp}/app-engine-hermes.XXXXXX")"
+export HERMES_HOME="$consumer_state/profile"
+export HERMES_GATEWAY_LOCK_DIR="$consumer_state/gateway-lock"
+mkdir -p "$HERMES_HOME/skills" "$consumer_state/work"
+cp -R clients/chatgpt/skills/design-app "$HERMES_HOME/skills/"
+cat > "$HERMES_HOME/config.yaml" <<'YAML'
+model:
+  provider: custom
+  default: "${APP_ENGINE_MODEL}"
+  base_url: "${APP_ENGINE_MODEL_BASE_URL}"
+  api_key: "${OMLX_API_KEY}"
+mcp_servers:
+  app_engine:
+    url: http://127.0.0.1:8787/mcp
+YAML
+
+hermes mcp test app_engine
+hermes chat --in "$consumer_state/work" -t skills,mcp-app_engine
+```
+
+The MCP test discovers the seven gateway tools. In a fresh chat, give Hermes an ordinary creation or revision request with a concrete example. Hermes can discover the installed `design-app` skill and use the single local MCP connection for the resulting build and deployment. Use the same gateway URL and profile when opening another conversation. Give each side of a skill comparison a separate profile.
+
+To repeat the paired consumer comparison, use the engine and Hermes prerequisites above, Chromium for verification, and `sqlite3` for an independent read of each app's records. Run the following from the repository root with a new output directory and your ignored oMLX configuration file.
+
+```sh
+mkdir -p .data
+node --env-file=.env.milestone3.local acceptance/hermes/compare-skill.mjs .data/milestone5-comparison-new
+```
+
+The command starts disposable loopback gateways and fresh profiles for both skill conditions and records exact prompts, tool events, submitted specs, and before and after records. The comparison observes build acceptance and holds model generation during the conversations. To repeat one case, append `direct`, `suggest`, `existing`, `clear`, `ambiguous`, or `revision` to the command. Add `--preload-skill` to test the skill's guidance with automatic discovery taken out of the experiment.
+
 ## Validate the specifications
 
 With the OpenSpec CLI on your path, run these commands from the repository root. Each prints the name of the validated spec or change and exits zero on success.

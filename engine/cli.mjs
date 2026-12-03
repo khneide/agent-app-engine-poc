@@ -9,7 +9,8 @@ const usage = `Usage
   node engine/cli.mjs generate --state-dir <dir> --spec <path> --runner <path> [--max-repairs <count>]
   node engine/cli.mjs revise --state-dir <dir> --spec <path> --runner <path> --base-revision <id> [--max-repairs <count>]
   node engine/cli.mjs inspect --state-dir <dir> --build <id> [--spec]
-  node engine/cli.mjs deploy --state-dir <dir> --revision <id> --app <id> --port <port> [--expected-base <id>]`;
+  node engine/cli.mjs deploy --state-dir <dir> --revision <id> --app <id> --port <port> [--expected-base <id>]
+  node engine/cli.mjs serve --state-dir <dir> [--port <port>] [--max-repairs <count>]`;
 const buildOptions = {
   "state-dir": { type: "string" },
   spec: { type: "string" },
@@ -34,6 +35,7 @@ const deployOptions = {
   app: { type: "string" },
   port: { type: "string" },
 };
+const serviceOptions = { "state-dir": { type: "string" } };
 
 function readOptions(args, options, optionalOptions) {
   const { values } = parseArgs({ args, options: { ...options, ...optionalOptions } });
@@ -75,6 +77,24 @@ try {
       stateDir: values["state-dir"], revisionId: values.revision, appId: values.app, port: values.port,
       expectedBase: values["expected-base"],
     });
+  } else if (command === "serve") {
+    const { startAppService, defaultServicePort } = await import("./service.mjs");
+    const values = readOptions(args, serviceOptions, {
+      port: { type: "string", default: String(defaultServicePort) },
+      "max-repairs": { type: "string", default: String(defaultMaxRepairs) },
+    });
+    if (!/^[0-9]+$/.test(values.port)) throw new Error("--port must be a nonnegative integer.");
+    if (!/^[0-9]+$/.test(values["max-repairs"])) throw new Error("--max-repairs must be a nonnegative integer.");
+    const service = await startAppService({
+      stateDir: values["state-dir"], port: Number(values.port), maxRepairs: Number(values["max-repairs"]),
+    });
+    const stopping = new Promise(resolve => {
+      process.once("SIGINT", resolve);
+      process.once("SIGTERM", resolve);
+    });
+    console.log(JSON.stringify({ status: "ready", url: service.url }));
+    await stopping;
+    await service.close();
   } else {
     throw new Error(usage);
   }

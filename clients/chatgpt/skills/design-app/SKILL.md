@@ -1,6 +1,6 @@
 ---
 name: design-app
-description: Decide when a user's recurring task, durable records, or need for a standalone tool warrants an app. Use when someone asks to create or change an app, or describes a workflow an app could support. Turn the intended use into a behavioral OpenSpec for the app service.
+description: Guide recurring record-keeping across chats and decisions to use, build, or update an app. Use before starting or submitting an app build. Ask about unresolved outcomes and turn clear app behavior into strict OpenSpec.
 ---
 
 # Design an app from the user's workflow
@@ -12,17 +12,19 @@ Start with what the user wants to accomplish now and what they expect to do late
 | Situation | Action |
 | --- | --- |
 | “How many pages per day to finish these 180 pages in six days?” | Answer the question. |
-| “I keep reconstructing my reading history from old chats.” | When a durable log would help, explain what it would let the user do. Treat a suggestion as a suggestion until the user's request or an existing delegation covers creation. |
+| “I keep reconstructing my reading history from old chats.” | Recommend a durable log and explain what the user could retrieve from it. Advice can end with that recommendation. Discover existing apps when their capabilities would change the advice. Wait for a request or existing delegation before creating one. |
 | “Log another book in my reading tracker.” | Find the app with `list_apps` if needed. Check `describe_app` for a suitable operation and use it. |
 | “Let me rate the books already in my tracker.” | Inspect the current app. If it needs a new capability, revise that app so the user keeps their books. |
 | “Build me a reading log I can query from chat.” | If an existing app might already meet the request, inspect it. Create a new app when the capability is missing and a distinct app fits the request. Honor an explicit request for a separate app. |
 
+For an existing app, use `describe_app` to get the current operation and argument schema. Call `query_app` for reads and `change_app_data` for writes. Read a successful call's app output from `result`. Assign each intended write a fresh `requestId`. If its response is lost, retry with the same app, operation, arguments, and ID. If the app is unavailable, report its diagnostic and keep its identity for a later retry.
+
 ## Write the behavioral OpenSpec
 
 1. Start with a realistic request the user will make **after deployment**. Identify who acts, which surface they use (browser or MCP), what they supply, what changes, and what they can observe afterward. Give chat actions a declared operation, its read or write effect, named inputs, and the result another agent can use.
-2. Look for an example where two plausible interpretations give different results. Use answers already present in the conversation. Ask one focused question when the difference matters. For example, a yearly reading total might count two completions of the same title as one or two. A clear request can proceed directly.
+2. Before submitting a build, work through the user's example with each plausible rule. If the rules give different results and the conversation leaves the choice open, ask which result the user expects and wait for their answer before submitting. Ask one focused question using the example, such as “If you finish the same book twice, should the total be 1 or 2?” Proceed directly when the intended result is clear.
 3. Use the outline below. Give each requirement concrete starting data, an action, and an observable result. Include an empty result, boundary, retry, or restart when it changes what success means for this user. Leave implementation details to the builder. Scenario data belongs in verification and the new deployment starts empty.
-4. For a revision, get the live revision and build ID from `describe_app`, then call `get_build` with that `buildId` and `includeSpec: true`. Produce the complete revised spec. Include what happens to a record entered under the base and preserve the behaviors the user still relies on.
+4. For a revision, get the live revision and build ID from `describe_app`, then call `get_build` with that `buildId` and `includeSpec: true`. Use the accepted spec and live operations to write the complete revised behavior. Include what happens to a record entered under the base and preserve the behaviors the user still relies on. The builder inspects the existing implementation and decides how to change it.
 
 ```markdown
 # [App name] Specification
@@ -43,4 +45,10 @@ The app SHALL [provide a behavior through the requested surface].
 
 For a headless creation example, see the [reading log](references/reading-log.md). For a complete revised spec with a browser observation on earlier data, see the [parts inventory](references/parts-inventory-update.md).
 
-Rehearse the original request against the draft. Can the intended user complete it through the chosen surface? Can a fresh agent discover each promised operation and use its result? Could an app satisfy every scenario and still give the wrong answer? Fix that gap before submission. A request for a draft ends with the spec. For a build request, call `submit_build` with the spec and include `baseRevisionId` for a revision. Inspect the result, bring clarification questions back to the user, and deploy a passing revision by default unless the user asked for a build only. For an update, target the original app ID with its expected base.
+Rehearse the original request against the draft. Can the intended user complete it through the chosen surface? Can a fresh agent discover each promised operation and use its result? Could an app satisfy every scenario and still give the wrong answer? Fix that gap before submission. A request for a draft ends with the spec.
+
+## Submit and deploy
+
+1. Call `submit_build` with the complete `spec` and a `requestId`. For an update, also send the live revision as `baseRevisionId`. If the submission reply is lost, reuse the same ID and inputs.
+2. Keep the returned `buildId` and inspect progress with `get_build`. If it is still pending when the turn ends, report the ID so you can resume inspection. Bring a `needs-clarification` question back to the user, then submit the complete corrected spec with a new `requestId`. Report a failed build's diagnostic.
+3. After a build passes, send its `revisionId` to `deploy_app` unless the user asked for a build only. For a new app, choose a stable `appId` and a display `name`. For an update, reuse the original `appId` and send the revision you built from as `expectedBase`. If deployment reports a conflict, inspect the current app before preparing the next update.

@@ -2,11 +2,14 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
+import { checkDeclaredSurfaces } from "./app-surfaces.mjs";
 import { candidatePackageDirectory, verifyCandidate } from "./build.mjs";
 import { withIsolatedCandidate } from "./candidate-sandbox.mjs";
 import { digestPackage, snapshotPackage } from "./package.mjs";
 import { assembleGeneratedPackage, prepareRuntimeAssets } from "./prepare.mjs";
 import { verifyPackage } from "./verify.mjs";
+import { interpretVerification } from "./verification-interpreter.mjs";
+import { readFrozenChecks } from "./verification-plan.mjs";
 
 async function checkBasePackage(basePackageDir, basePackageDigest) {
   if (basePackageDir === undefined && basePackageDigest === undefined) return;
@@ -34,13 +37,15 @@ async function runnerIdentity(path) {
   }
 }
 
-export function createAttemptVerifier({ buildDir, runnerPath }) {
-  const runnerEntry = resolve(runnerPath);
+export function createAttemptVerifier({ buildDir, runnerPath, checks }) {
+  const runnerEntry = runnerPath === undefined ? undefined : resolve(runnerPath);
+  if (!runnerEntry && !checks) throw new Error("An acceptance runner or frozen acceptance checks are required.");
   const assetDir = join(buildDir, "runtime-assets");
   let runtime;
   let runner;
 
   async function checkRunner() {
+    if (checks) return readFrozenChecks(buildDir, checks);
     let observed;
     try {
       observed = await runnerIdentity(runnerEntry);
@@ -65,6 +70,7 @@ export function createAttemptVerifier({ buildDir, runnerPath }) {
     let candidate;
     let infrastructure = false;
     let verification;
+    let plan;
     try {
       await snapshotPackage(sourceDir, source);
       attempt.source = relative(buildDir, source);
@@ -76,7 +82,7 @@ export function createAttemptVerifier({ buildDir, runnerPath }) {
 
     if (!candidate) {
       try {
-        await checkRunner();
+        plan = await checkRunner();
         runtime ??= await prepareRuntimeAssets({ assetDir });
       } catch (error) {
         candidate = { status: "failed", message: error.message };
@@ -87,8 +93,10 @@ export function createAttemptVerifier({ buildDir, runnerPath }) {
     if (!candidate) {
       try {
         await assembleGeneratedPackage({ sourceDir: source, packageDir: assembled, assetDir });
+        if (plan) await checkDeclaredSurfaces(assembled, plan);
       } catch (error) {
         candidate = { status: "failed", message: `Could not assemble generated package: ${error.message}` };
+        await rm(assembled, { recursive: true, force: true });
       }
     }
 
@@ -104,9 +112,9 @@ export function createAttemptVerifier({ buildDir, runnerPath }) {
             await checkRunner();
             await checkBasePackage(basePackageDir, basePackageDigest);
             verification = await withIsolatedCandidate({ packageDir, basePackageDir },
-              (isolatedPackageDir, env, isolatedBasePackageDir) => verifyPackage({
-                packageDir: isolatedPackageDir, basePackageDir: isolatedBasePackageDir, runnerPath: runnerEntry, env,
-              }));
+              (packageDir, env, basePackageDir) => checks
+                ? interpretVerification({ packageDir, basePackageDir, env, plan, identity: checks })
+                : verifyPackage({ packageDir, basePackageDir, runnerPath: runnerEntry, env }));
             await checkBasePackage(basePackageDir, basePackageDigest);
             if (basePackageDigest !== undefined) attempt.basePackageDigest = basePackageDigest;
             await checkRunner();

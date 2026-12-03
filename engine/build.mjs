@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { digestPackage, snapshotPackage } from "./package.mjs";
-import { validateSubmission } from "./validate.mjs";
+import { validateSubmission, validateSubmissionBytes } from "./validate.mjs";
 import { verifyPackage } from "./verify.mjs";
 
 const buildIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -44,11 +44,12 @@ export async function writeBuildRecord(buildDir, record) {
   }
 }
 
-export async function recordSubmission({ stateDir, specPath, baseRevisionId }) {
-  const submission = await validateSubmission(specPath);
+export async function recordSubmission({
+  stateDir, specPath, specBytes, baseRevisionId, buildId = randomUUID(), serviceReceipt,
+}) {
+  const submission = specBytes === undefined ? await validateSubmission(specPath) : await validateSubmissionBytes(specBytes);
   if (!submission.valid) return { status: "invalid", diagnostics: submission.diagnostics };
 
-  const buildId = randomUUID();
   const buildDir = buildDirectory(stateDir, buildId);
   const buildsDir = resolve(stateDir, "builds");
   await mkdir(buildsDir, { recursive: true, mode: 0o700 });
@@ -58,11 +59,37 @@ export async function recordSubmission({ stateDir, specPath, baseRevisionId }) {
   const record = { status: "accepted", buildId, ...(baseRevisionId && { baseRevisionId }) };
   try {
     await writeFile(join(staging, "spec.md"), submission.bytes, { mode: 0o600, flag: "wx" });
+    if (serviceReceipt) {
+      await writeFile(join(staging, "service-submission.json"), `${JSON.stringify(serviceReceipt)}\n`, { mode: 0o600, flag: "wx" });
+    }
     await writeBuildRecord(staging, record);
     await rename(staging, buildDir);
     return record;
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function readServiceReceipt(stateDir, buildId) {
+  const buildDir = buildDirectory(stateDir, buildId);
+  try {
+    await requireDirectory(resolve(stateDir, "builds"));
+    await requireDirectory(buildDir);
+    return JSON.parse(await readBuildFile(join(buildDir, "service-submission.json")));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+export async function listBuildIds(stateDir) {
+  const buildsDir = resolve(stateDir, "builds");
+  try {
+    await requireDirectory(buildsDir);
+    const entries = await readdir(buildsDir, { withFileTypes: true });
+    return entries.filter(entry => entry.isDirectory() && buildIdPattern.test(entry.name)).map(entry => entry.name);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
     throw error;
   }
 }
@@ -195,8 +222,9 @@ export async function resolveRevisionBase(stateDir, revisionId) {
     if (await digestPackage(sourceDir) !== sourceDigest) {
       throw new Error("The retained source differs from the source of the passing attempt.");
     }
-    const spec = await readBuildFile(join(buildDirectory(stateDir, buildId), "spec.md"));
-    return { buildId, revisionId, packageDir, packageDigest, sourceDir, sourceDigest, spec };
+    const buildDir = buildDirectory(stateDir, buildId);
+    const spec = await readBuildFile(join(buildDir, "spec.md"));
+    return { buildId, buildDir, revisionId, packageDir, packageDigest, sourceDir, sourceDigest, spec, checks: record.checks };
   } catch (error) {
     throw new Error(`Cannot use base revision ${JSON.stringify(revisionId)}. ${error.message}`, { cause: error });
   }
