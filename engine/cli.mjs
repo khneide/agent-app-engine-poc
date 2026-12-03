@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { buildPackage, inspectBuild } from "./build.mjs";
 import { runDeployCommand } from "./deploy-command.mjs";
+import { DeploymentConflictError } from "./deploy.mjs";
 import { defaultMaxRepairs, generatePackage, revisePackage } from "./generate.mjs";
 
 const usage = `Usage
@@ -8,7 +9,7 @@ const usage = `Usage
   node engine/cli.mjs generate --state-dir <dir> --spec <path> --runner <path> [--max-repairs <count>]
   node engine/cli.mjs revise --state-dir <dir> --spec <path> --runner <path> --base-revision <id> [--max-repairs <count>]
   node engine/cli.mjs inspect --state-dir <dir> --build <id> [--spec]
-  node engine/cli.mjs deploy --state-dir <dir> --revision <id> --app <id> --port <port>`;
+  node engine/cli.mjs deploy --state-dir <dir> --revision <id> --app <id> --port <port> [--expected-base <id>]`;
 const buildOptions = {
   "state-dir": { type: "string" },
   spec: { type: "string" },
@@ -34,8 +35,8 @@ const deployOptions = {
   port: { type: "string" },
 };
 
-function readOptions(args, options) {
-  const { values } = parseArgs({ args, options });
+function readOptions(args, options, optionalOptions) {
+  const { values } = parseArgs({ args, options: { ...options, ...optionalOptions } });
   for (const [name, option] of Object.entries(options)) {
     if (option.type === "string" && option.default === undefined && !values[name]) {
       throw new Error(`Missing required option --${name}\n${usage}`);
@@ -69,14 +70,18 @@ try {
     if (values.spec) process.stdout.write(result);
     else console.log(JSON.stringify(result));
   } else if (command === "deploy") {
-    const values = readOptions(args, deployOptions);
+    const values = readOptions(args, deployOptions, { "expected-base": { type: "string" } });
     await runDeployCommand({
       stateDir: values["state-dir"], revisionId: values.revision, appId: values.app, port: values.port,
+      expectedBase: values["expected-base"],
     });
   } else {
     throw new Error(usage);
   }
 } catch (error) {
-  console.error(JSON.stringify({ status: "error", message: error.message }));
+  const result = error instanceof DeploymentConflictError
+    ? { status: "conflict", appId: error.appId, expectedBase: error.expectedBase, currentRevision: error.currentRevision }
+    : { status: "error", message: error.message };
+  console.error(JSON.stringify(result));
   process.exitCode = 1;
 }

@@ -126,6 +126,17 @@ node --test engine/build.test.mjs engine/deploy.test.mjs engine/package.test.mjs
 
 The checks exercise strict submission validation, retained build evidence, the independent runner, and deployment across fresh CLI invocations. The workout checks include the known warm-up defect, a failed launcher, a first deployment after candidate removal, and record retention and isolation across app IDs.
 
+### Apply a tested update
+
+Use an existing app ID and a passing update built from its current revision. Stop the app with Ctrl-C or SIGTERM and wait for it to exit. Use the same state directory and a free loopback port.
+
+```sh
+node engine/cli.mjs deploy --state-dir "$state_dir" --revision "$update_revision" \
+  --app workout-demo --port 8090 --expected-base "$revision_id"
+```
+
+The command starts the tested update with the existing app data and reports `status: "ready"` with the update's revision ID. A stale request exits 1 and writes JSON with `status: "conflict"`, `appId`, `expectedBase`, and `currentRevision` to stderr. A request for a running app whose current revision still matches the expected base receives a busy diagnostic. To restart a successful update, use its revision ID with the ordinary deploy command.
+
 ## Generate and verify a package
 
 Generation requires macOS with `/usr/bin/sandbox-exec`, Node.js 22.13+ with npm, the OpenSpec CLI on `PATH`, Python 3.8+, and writable temporary storage. Install the browser and MCP dependencies under [Check a workout package](#check-a-workout-package), then run `npm ci` at the repository root. The engine downloads the pinned PocketBase and HTMX releases with curl and verifies their SHA-256 digests. For an offline runtime install, set `APP_ENGINE_RUNTIME_ASSETS` to a directory containing the pinned PocketBase archive for your platform and the pinned `htmx.min.js`. See the exact filenames and hashes in the [runtime pins](engine/package-assets/pins.json) and [release preparation script](engine/package-assets/prepare.py).

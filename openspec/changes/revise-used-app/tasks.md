@@ -13,7 +13,7 @@
 
 ## 3. Apply a revision to a used local app
 
-- [ ] 3.1 Implement the conditional deployment and CLI conflict result. Exercise fresh creation, ordinary reapplication, missing target, missing expected base on replacement, wrong parent, and competing updates. Keep the winning deployment running during the stale request and query it again at the same URL.
+- [x] 3.1 Implement the conditional deployment and CLI conflict result. Exercise fresh creation, ordinary reapplication, missing target, missing expected base on replacement, wrong parent, and competing updates. Keep the winning deployment running during the stale request and query it again at the same URL.
 - [ ] 3.2 Protect the stopped app's data through migration and startup. Exercise a fixture with a versioned migration of an existing value, successful reapplication without a duplicate effect, and a failing startup that has already modified data. Reopen the previous revision and check its original records. Exercise interrupted recovery before allowing another deployment to write.
 - [ ] 3.3 Run a deterministic end-to-end check through the CLI with two distinct revisions and one app ID. Enter the three sets under revision one, stop it, apply revision two, and verify the original rows, totals, and new breakdown before and after restart. Verify another app's data remains independent.
 

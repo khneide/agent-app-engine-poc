@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { deployRevision } from "./deploy.mjs";
 
-export async function runDeployCommand({ stateDir, revisionId, appId, port }) {
+export async function runDeployCommand({ stateDir, revisionId, appId, port, expectedBase }) {
   const shutdown = new AbortController();
   const interrupted = once(shutdown.signal, "abort");
   const interrupt = () => shutdown.abort();
@@ -10,7 +10,7 @@ export async function runDeployCommand({ stateDir, revisionId, appId, port }) {
 
   let deployment;
   try {
-    deployment = await deployRevision({ stateDir, revisionId, appId, port, signal: shutdown.signal });
+    deployment = await deployRevision({ stateDir, revisionId, appId, port, expectedBase, signal: shutdown.signal });
     if (shutdown.signal.aborted) return;
     const { baseURL } = deployment;
     const line = JSON.stringify({ status: "ready", appId, revisionId, baseURL });

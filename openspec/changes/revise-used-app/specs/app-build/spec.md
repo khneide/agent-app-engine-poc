@@ -63,6 +63,22 @@ The service SHALL apply a passing update only when the target's current revision
 - **WHEN** the requested revision was built from another base or carries no parent
 - **THEN** the service rejects the replacement before starting the package or changing the target
 
+#### Scenario: A conditional deployment targets a new app
+- **WHEN** the caller specifies an expected base for a target with no deployed revision
+- **THEN** the service rejects the request and creates no deployment
+
+#### Scenario: A replacement request omits the expected base
+- **GIVEN** the target has a current revision
+- **WHEN** the caller requests a different revision without an expected base
+- **THEN** the service rejects the replacement and identifies the current revision
+
+#### Scenario: Two updates compete for the same app
+- **GIVEN** two candidate revisions share the target's current revision as their expected base
+- **WHEN** callers request both updates while the app is stopped
+- **THEN** at most one replaces the current revision
+- **AND** a competing request that sees the base still current and locked receives a busy diagnostic
+- **AND** a competing request that sees the winner as current receives a conflict
+
 #### Scenario: Update startup fails after changing data
 - **GIVEN** a passing update is starting against a stopped app with user records
 - **WHEN** startup changes stored data and fails before readiness
