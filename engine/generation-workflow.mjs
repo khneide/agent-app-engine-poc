@@ -1,0 +1,159 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Mastra } from "@mastra/core/mastra";
+import mastraPackage from "@mastra/core/package.json" with { type: "json" };
+import { createStep, createWorkflow } from "@mastra/core/workflows";
+import { z } from "zod";
+import { publishRevision, writeBuildRecord } from "./build.mjs";
+import { createBuilderWorkspace } from "./builder-workspace.mjs";
+import { createAttemptVerifier } from "./generation-attempt.mjs";
+import { builderPlanSchema, createMastraBuilder } from "./mastra-builder.mjs";
+
+const phaseSchema = z.object({ phase: z.enum(["ready", "repair", "done"]) });
+const ready = { phase: "ready" };
+const repair = { phase: "repair" };
+const done = { phase: "done" };
+
+function tasksMarkdown(tasks) {
+  return Array.isArray(tasks) ? tasks.map(task => `- [ ] ${task}`).join("\n") : tasks;
+}
+
+function checkDiagnostic({ message, verification }) {
+  const diagnostic = verification?.stderr.trim() || verification?.stdout.trim() || message?.trim();
+  return diagnostic?.replace(/(https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])):\d+\b/g, "$1:[port]");
+}
+
+function repairFailure(attempts) {
+  const latest = attempts.at(-1);
+  const failure = { attempt: latest.number, message: latest.message, verification: latest.verification };
+  const previous = attempts.at(-2);
+  if (previous) {
+    const diagnostic = checkDiagnostic(latest);
+    failure.previousAttempt = {
+      number: previous.number,
+      sameSource: Boolean(latest.sourceDigest && latest.sourceDigest === previous.sourceDigest),
+      sameDiagnostic: Boolean(diagnostic && diagnostic === checkDiagnostic(previous)),
+    };
+  }
+  return failure;
+}
+
+export async function runGeneration({ stateDir, buildDir, buildId, runnerPath, maxRepairs, builder }) {
+  let activeBuilder, workspace, plan;
+  const checkAttempt = createAttemptVerifier({ buildDir, runnerPath });
+  let evidence = {
+    buildId,
+    status: "generating",
+    stage: "setup",
+    maxRepairs,
+    mastraVersion: mastraPackage.version,
+    inputs: { spec: "spec.md" },
+  };
+
+  async function save(fields) {
+    evidence = { ...evidence, ...fields };
+    await writeBuildRecord(buildDir, evidence);
+    return evidence;
+  }
+
+  const planning = createStep({
+    id: "plan-package",
+    inputSchema: phaseSchema,
+    outputSchema: phaseSchema,
+    async execute() {
+      workspace = await createBuilderWorkspace({ buildDir });
+      await save({
+        inputs: {
+          spec: "spec.md",
+          packageContract: "inputs/package-contract.md",
+          skills: workspace.inputs.skills,
+        },
+        workspace: "workspace/source",
+      });
+      activeBuilder = builder ?? createMastraBuilder();
+      const { provider, model, settings } = activeBuilder.identity;
+      await save({ stage: "planning", model: { provider, model, ...(settings && { settings }) } });
+      plan = builderPlanSchema.parse(await activeBuilder.plan({ workspace }));
+      if ("question" in plan) {
+        await save({ status: "needs-clarification", question: plan.question });
+        return done;
+      }
+      await writeFile(join(buildDir, "design.md"), `${plan.design}\n`, { mode: 0o600, flag: "wx" });
+      await writeFile(join(buildDir, "tasks.md"), `${tasksMarkdown(plan.tasks)}\n`, { mode: 0o600, flag: "wx" });
+      await save({ design: "design.md", tasks: "tasks.md" });
+      return ready;
+    },
+  });
+
+  const implementation = createStep({
+    id: "implement-package",
+    inputSchema: phaseSchema,
+    outputSchema: phaseSchema,
+    async execute({ inputData }) {
+      if (inputData.phase === "done") return inputData;
+      await save({ stage: "implementation" });
+      try {
+        await activeBuilder.implement({ workspace, ...plan });
+      } finally {
+        await save({ sourceFiles: await workspace.listSource() });
+      }
+      if (evidence.sourceFiles.length === 0) throw new Error("The builder did not create any application source files.");
+      return ready;
+    },
+  });
+
+  const verification = createStep({
+    id: "verify-package",
+    inputSchema: phaseSchema,
+    outputSchema: phaseSchema,
+    async execute({ inputData }) {
+      if (inputData.phase === "done") return inputData;
+
+      const attempts = evidence.attempts ?? [];
+      if (inputData.phase === "repair") {
+        const failure = repairFailure(attempts);
+        await save({ stage: "repair" });
+        try {
+          await activeBuilder.repair({ workspace, ...plan, failure });
+        } finally {
+          await save({ sourceFiles: await workspace.listSource() });
+        }
+      }
+
+      await save({ stage: "verification" });
+      const { candidate, attempt, runtime, runner } = await checkAttempt({
+        number: attempts.length + 1,
+        sourceDir: workspace.sourceDir,
+      });
+      await save({ attempts: [...attempts, attempt], ...(runtime && { runtime }), ...(runner && { runner }) });
+      if (candidate.status === "passed") {
+        evidence = await publishRevision({ stateDir, buildId, candidate, attempt: attempt.number, evidence });
+        return done;
+      }
+      if (!attempt.infrastructure && attempt.number <= maxRepairs) return repair;
+
+      await save(candidate);
+      return done;
+    },
+  });
+
+  const workflow = createWorkflow({
+    id: "generate-app-package",
+    inputSchema: phaseSchema,
+    outputSchema: phaseSchema,
+  }).then(planning).then(implementation)
+    .dowhile(verification, async ({ inputData }) => inputData.phase === "repair")
+    .commit();
+  const mastra = new Mastra({ workflows: { generate: workflow }, logger: false });
+
+  await save({});
+  try {
+    const run = await mastra.getWorkflow("generate").createRun({ runId: buildId });
+    const result = await run.start({ inputData: ready });
+    if (result.status === "failed") throw result.error;
+    if (result.status !== "success") throw new Error(`Generation workflow ended with status ${result.status}.`);
+    return evidence;
+  } catch (error) {
+    return save({ status: "failed", message: error?.message ?? "The generation workflow failed." });
+  }
+}

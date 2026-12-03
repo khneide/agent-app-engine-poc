@@ -28,6 +28,8 @@ Accept the submission once using `recordSubmission`. Extract the operation that 
 
 Propose two repairs by default. The initial candidate and two repairs allow at most three verification attempts. A limit of zero still checks the initial candidate. Bound the agent's model/tool steps per planning, coding, and repair call as well. A model failure or unavailable runner produces a diagnostic for the caller. Only a candidate failure that the builder can address consumes a repair. A passing check and matching package digest publish that exact snapshot atomically through the existing revision mechanism.
 
+If a coding or repair call reports its model output limit or reaches its step limit on a tool response, the independent runner evaluates the source already written by the builder. A model timeout, provider failure, or output limit in planning or an empty source workspace ends the stage with a diagnostic.
+
 ## Build record and exit evidence
 
 Extend `inspect` with the accepted inputs, provider and model identity, Mastra and skill versions, runner version or digest, design and tasks, and the generated source and diagnostics for each attempted candidate. Local artifact paths under the build are sufficient. Record the package digest and revision for the passing attempt. An initial build has no base revision. Credentials stay in the model caller's environment.

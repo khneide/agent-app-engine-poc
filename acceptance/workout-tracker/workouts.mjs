@@ -16,19 +16,44 @@ const mixed = [
 ];
 const fields = ["Date", "Exercise", "Repetitions", "Set type", "Weight"];
 const timeout = 5000;
+const pageTextLimit = 320;
+
+async function describeBrowserPage(baseURL, page, response) {
+  if (!page) return "";
+  const origin = new URL(baseURL).origin;
+  const rootURL = `${origin}/`;
+  let details = "";
+  if (response) {
+    const location = response.url() === rootURL ? ` at ${rootURL}` : " after navigation";
+    details += `\nNavigation returned HTTP ${response.status()}${location}.`;
+  }
+  // Inspect only the disposable candidate's page. Redirect destinations and
+  // browser error pages can contain URLs or paths unrelated to this check.
+  const text = await page.locator("body").evaluate((body, { origin, limit }) => {
+    if (body.ownerDocument.location.origin !== origin) return "";
+    return body.innerText.trim()
+      .replace(/(?:file:\/\/)?\/(?:private\/(?:tmp|var)|tmp|var\/folders|Users|home)\/[^\s"'<>]+/g, "[local path]")
+      .slice(0, limit + 1);
+  }, { origin, limit: pageTextLimit }, { timeout: 1000 }).catch(() => "");
+  if (text) {
+    const sample = text.length > pageTextLimit ? `${text.slice(0, pageTextLimit)}…` : text;
+    details += `\nVisible page text: ${JSON.stringify(sample)}`;
+  }
+  return details;
+}
 
 export async function inBrowser(baseURL, phase, exercise) {
-  let browser;
+  let browser, page, response;
   try {
     browser = await chromium.launch({ channel: process.env.WORKOUT_BROWSER_CHANNEL, timeout: 15_000 });
-    const page = await browser.newPage();
+    page = await browser.newPage();
     page.setDefaultTimeout(timeout);
-    await page.goto(baseURL);
+    response = await page.goto(baseURL);
     await exercise(page);
   } catch (error) {
     const diagnostic = error instanceof ObservationMismatch
       ? error.message
-      : `expected to open and use the workout form and history, observed ${error.message}`;
+      : `expected to open and use the workout form and history, observed ${error.message}${await describeBrowserPage(baseURL, page, response)}`;
     throw new Error(`browser (${phase}) ${diagnostic}`, { cause: error });
   } finally {
     await browser?.close();

@@ -1,0 +1,35 @@
+{
+  "pocketbase": {
+    "version": "0.40.6",
+    "archiveSha256": {
+      "darwin_amd64": "970464cfdb8faf0ad57e0b6b806fd85e81f99cb78000a1c9f78cdcb1b36d4b7a",
+      "darwin_arm64": "7f2f7544e9ee5994ab69f84b22a4ab9a3bcfed58c1dad7206d05ebeb753f968b",
+      "linux_amd64": "0e1f609158ed945f809f8a02ae012aa0427129c66ebb63c1aee76f2c0309373f",
+      "linux_arm64": "d22c66ceb67ca92b7d767f36d826e848a276bcfa3c197ead20bf87c42208984f"
+    }
+  },
+  "htmx": {
+    "version": "4.0.2",
+    "sha256": "fd25ba3fe5e44768756f23862a6daa4f928192199a121e825e882e719bc8aabd"
+  },
+  "skills": [
+    {
+      "name": "pocketbase-best-practices",
+      "version": "1.4.0",
+      "revision": "6565fa03a8356bfc3127b1e7d086787a19e71813",
+      "upstream": "https://github.com/greendesertsnow/pocketbase-skills"
+    },
+    {
+      "name": "htmx-guidance",
+      "version": "4.0.2",
+      "revision": "b3ad39a947fe6ee48dd5e9958959e24964dac430",
+      "upstream": "https://github.com/bigskysoftware/htmx"
+    },
+    {
+      "name": "htmx-debugging",
+      "version": "4.0.2",
+      "revision": "b3ad39a947fe6ee48dd5e9958959e24964dac430",
+      "upstream": "https://github.com/bigskysoftware/htmx"
+    }
+  ]
+}

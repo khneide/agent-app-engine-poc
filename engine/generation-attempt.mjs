@@ -1,0 +1,116 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { access, mkdir, open, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
+import { candidatePackageDirectory, verifyCandidate } from "./build.mjs";
+import { withIsolatedCandidate } from "./candidate-sandbox.mjs";
+import { digestPackage, snapshotPackage } from "./package.mjs";
+import { assembleGeneratedPackage, prepareRuntimeAssets } from "./prepare.mjs";
+import { verifyPackage } from "./verify.mjs";
+
+async function runnerIdentity(path) {
+  await access(path, constants.X_OK);
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!(await file.stat()).isFile()) throw new Error("Expected an executable file.");
+    const hash = createHash("sha256");
+    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+    return { path, entryDigest: `sha256:${hash.digest("hex")}` };
+  } finally {
+    await file.close();
+  }
+}
+
+export function createAttemptVerifier({ buildDir, runnerPath }) {
+  const runnerEntry = resolve(runnerPath);
+  const assetDir = join(buildDir, "runtime-assets");
+  let runtime;
+  let runner;
+
+  async function checkRunner() {
+    let observed;
+    try {
+      observed = await runnerIdentity(runnerEntry);
+    } catch (error) {
+      throw new Error(`Acceptance runner is unavailable at ${runnerEntry}: ${error.message}`, { cause: error });
+    }
+    if (runner && runner.entryDigest !== observed.entryDigest) {
+      throw new Error(`Acceptance runner changed during the build: ${runnerEntry}`);
+    }
+    runner ??= observed;
+  }
+
+  return async function check({ number, sourceDir }) {
+    const packageDir = candidatePackageDirectory(buildDir, number);
+    const attemptDir = dirname(packageDir);
+    const source = join(attemptDir, "source");
+    const result = join(attemptDir, "result.json");
+    const assembled = join(attemptDir, ".assembled");
+    await mkdir(attemptDir, { recursive: true, mode: 0o700 });
+
+    const attempt = { number, result: relative(buildDir, result) };
+    let candidate;
+    let infrastructure = false;
+    let verification;
+    try {
+      await snapshotPackage(sourceDir, source);
+      attempt.source = relative(buildDir, source);
+      attempt.sourceDigest = await digestPackage(source);
+    } catch (error) {
+      candidate = { status: "failed", message: `Could not retain generated source: ${error.message}` };
+      infrastructure = true;
+    }
+
+    if (!candidate) {
+      try {
+        await checkRunner();
+        runtime ??= await prepareRuntimeAssets({ assetDir });
+      } catch (error) {
+        candidate = { status: "failed", message: error.message };
+        infrastructure = true;
+      }
+    }
+
+    if (!candidate) {
+      try {
+        await assembleGeneratedPackage({ sourceDir: source, packageDir: assembled, assetDir });
+      } catch (error) {
+        candidate = { status: "failed", message: `Could not assemble generated package: ${error.message}` };
+      }
+    }
+
+    if (!candidate) {
+      try {
+        candidate = await verifyCandidate({
+          candidateDir: assembled,
+          packageDir,
+          runnerPath: runnerEntry,
+          async verify({ packageDigest }) {
+            attempt.package = relative(buildDir, packageDir);
+            attempt.packageDigest = packageDigest;
+            await checkRunner();
+            verification = await withIsolatedCandidate({ packageDir }, (isolatedPackageDir, env) => (
+              verifyPackage({ packageDir: isolatedPackageDir, runnerPath: runnerEntry, env })
+            ));
+            await checkRunner();
+            return verification;
+          },
+        });
+        infrastructure = !verification || verification.exitCode === null
+          || (candidate.status === "failed" && verification.exitCode === 0);
+        if (verification?.exitCode === null) {
+          candidate.message = verification.message ?? `Acceptance runner exited on ${verification.signal}.`;
+        }
+      } catch (error) {
+        candidate = { status: "failed", message: error.message, verification };
+        infrastructure = true;
+      } finally {
+        await rm(assembled, { recursive: true, force: true });
+      }
+    }
+
+    const record = { ...attempt, ...candidate, infrastructure };
+    await writeFile(result, `${JSON.stringify(record)}\n`, { flag: "wx", mode: 0o600 });
+    return { candidate, attempt: record, runtime, runner };
+  };
+}

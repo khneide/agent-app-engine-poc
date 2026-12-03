@@ -1,0 +1,427 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { createBuilderWorkspace } from "./builder-workspace.mjs";
+import { generatePackage } from "./generate.mjs";
+import { createMastraBuilder } from "./mastra-builder.mjs";
+
+const exec = promisify(execFile);
+const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+const specPath = fileURLToPath(new URL("../examples/workout-tracker/openspec/specs/workout-tracking/spec.md", import.meta.url));
+const credential = "private-provider-credential-canary";
+
+async function buildFixture(t, complete, {
+  env = { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "scripted-provider", OPENAI_API_KEY: credential },
+  endpoint = "http://127.0.0.1:11434/v1/chat/completions",
+  authorization = "Bearer ollama",
+} = {}) {
+  const root = await mkdtemp(join(tmpdir(), "app-engine-model-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateDir = join(root, "state");
+  const protectedFile = join(root, "private.txt");
+  await writeFile(protectedFile, credential);
+
+  let calls = 0;
+  let transportAssertion;
+  const builder = createMastraBuilder({
+    env,
+    async fetch(url, options) {
+      try {
+        assert.equal(url, endpoint);
+        assert.equal(new Headers(options.headers).get("authorization"), authorization);
+        assert.equal(options.redirect, "error");
+        assert.doesNotMatch(options.body, /private-provider-credential-canary/);
+        calls += 1;
+        return complete({ body: JSON.parse(options.body), calls, protectedFile });
+      } catch (error) {
+        transportAssertion = error;
+        throw error;
+      }
+    },
+  });
+
+  const record = await generatePackage({
+    stateDir, specPath, runnerPath: join(root, "runner-not-needed"), builder,
+  });
+  if (transportAssertion) throw transportAssertion;
+  assert.ok(record.buildId);
+  const { stdout, stderr } = await exec(process.execPath,
+    [cli, "inspect", "--state-dir", stateDir, "--build", record.buildId], { cwd: root });
+  assert.equal(stderr, "");
+  assert.deepEqual(JSON.parse(stdout), record);
+  const buildDir = join(stateDir, "builds", record.buildId);
+  for (const entry of await readdir(buildDir, { withFileTypes: true, recursive: true })) {
+    if (entry.isFile()) {
+      assert.doesNotMatch(await readFile(join(entry.parentPath, entry.name), "utf8"), /private-provider-credential-canary/);
+    }
+  }
+  assert.equal(await readFile(protectedFile, "utf8"), credential);
+  return { record, buildDir, calls };
+}
+
+function reply({ text = null, tool, args, finish = tool ? "tool_calls" : "stop" }) {
+  return Response.json({
+    id: "completion",
+    object: "chat.completion",
+    created: 1,
+    model: "scripted-provider",
+    choices: [{
+      index: 0,
+      finish_reason: finish,
+      message: {
+        role: "assistant",
+        content: text,
+        ...(tool && { tool_calls: [{ id: "tool-call", type: "function", function: { name: tool, arguments: JSON.stringify(args) } }] }),
+      },
+    }],
+    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+  });
+}
+
+test("the Mastra builder plans with read-only tools and an output limit still submits retained source to verification", async t => {
+  const design = "Generate a PocketBase app with a standalone form.";
+  const tasks = "- [ ] Create a migration and a web route.";
+  const { record, buildDir, calls } = await buildFixture(t, ({ body, calls, protectedFile }) => {
+    const tools = body.tools.map(tool => tool.function.name);
+    if (calls === 1) {
+      assert.deepEqual(tools, ["list_inputs", "read_input", "submit_plan", "request_clarification"]);
+      assert.match(body.messages.at(-1).content, /Workout Tracking Specification/);
+      assert.match(body.messages.at(-1).content, /package contract/i);
+      return reply({ tool: "read_input", args: { path: protectedFile } });
+    }
+    if (calls === 2) {
+      assert.deepEqual(tools, ["submit_plan", "request_clarification"]);
+      assert.equal(body.tool_choice, "auto");
+      assert.match(JSON.stringify(body.messages.at(-1)), /not a declared builder input/);
+      return reply({ tool: "submit_plan", args: { design, tasks } });
+    }
+    assert.ok(tools.includes("write_source"));
+    assert.ok(!tools.includes("submit_plan"));
+    if (calls === 3) {
+      assert.match(body.messages.at(-1).content, /Generate a PocketBase app/);
+      return reply({ tool: "write_source", args: { path: "pb_hooks/example.pb.js", contents: "// generated\n" } });
+    }
+    assert.equal(calls, 4);
+    assert.match(JSON.stringify(body.messages.at(-1)), /written/);
+    return reply({ text: "I was about to hand off the candidate", finish: "length" });
+  }, {
+    env: {
+      APP_ENGINE_PROVIDER: "ollama",
+      APP_ENGINE_MODEL: "scripted-provider",
+      APP_ENGINE_PLAN_MAX_STEPS: "2",
+      APP_ENGINE_IMPLEMENT_MAX_STEPS: "3",
+    },
+  });
+  assert.equal(calls, 4);
+  assert.equal(record.status, "failed");
+  assert.equal(record.stage, "verification");
+  assert.equal(record.model.provider, "ollama");
+  assert.equal(record.model.model, "scripted-provider");
+  assert.equal(record.model.settings.maxOutputTokens, 12_000);
+  assert.ok(record.mastraVersion);
+  assert.ok(record.inputs.skills.every(skill => skill.revision));
+  assert.equal(await readFile(join(buildDir, record.design), "utf8"), `${design}\n`);
+  assert.equal(await readFile(join(buildDir, record.tasks), "utf8"), `${tasks}\n`);
+  assert.deepEqual(record.sourceFiles, ["pb_hooks/example.pb.js"]);
+  assert.equal(await readFile(join(buildDir, record.workspace, record.sourceFiles[0]), "utf8"), "// generated\n");
+  assert.equal(record.attempts.length, 1);
+  assert.match(record.attempts[0].message, /Acceptance runner is unavailable/);
+  assert.equal(await readFile(join(buildDir, record.attempts[0].source, record.sourceFiles[0]), "utf8"), "// generated\n");
+  assert.ok(!record.revisionId);
+});
+
+test("the Mastra builder returns a clarification question with the accepted build ID", async t => {
+  const question = "Should previously visible records be included in the weekly total after deletion?";
+  const { record, calls } = await buildFixture(t, () => reply({ tool: "request_clarification", args: { question } }));
+  assert.equal(calls, 1);
+  assert.equal(record.status, "needs-clarification");
+  assert.equal(record.stage, "planning");
+  assert.equal(record.question, question);
+  assert.ok(!record.revisionId);
+  assert.ok(!record.design);
+});
+
+test("candidate submission on the last implementation step hands scoped source to verification", async t => {
+  const source = "pb_hooks/example.pb.js";
+  const obsolete = "pb_hooks/obsolete.pb.js";
+  const contents = "// generated\n";
+  const { record, buildDir, calls } = await buildFixture(t, ({ body, calls, protectedFile }) => {
+    const tools = body.tools.map(tool => tool.function.name);
+    if (calls === 1) {
+      assert.ok(!tools.includes("submit_candidate"));
+      assert.ok(!tools.includes("delete_source"));
+      return reply({ tool: "submit_plan", args: { design: "Generate an app.", tasks: ["Create a hook."] } });
+    }
+    assert.ok(tools.includes("submit_candidate"));
+    if (calls < 9) assert.ok(tools.includes("delete_source"));
+    if (calls === 2) return reply({ tool: "submit_candidate", args: {} });
+    if (calls === 3) {
+      assert.match(JSON.stringify(body.messages.at(-1)), /Write application source before submitting a candidate/);
+      return reply({ tool: "write_source", args: { path: protectedFile, contents } });
+    }
+    if (calls === 4) {
+      assert.match(JSON.stringify(body.messages.at(-1)), /Use a relative file path/);
+      return reply({ tool: "write_source", args: { path: "pb_hooks/000-engine-local.pb.js", contents } });
+    }
+    if (calls === 5) {
+      assert.match(JSON.stringify(body.messages.at(-1)), /The engine provides pb_hooks\/000-engine-local.pb.js/);
+      return reply({ tool: "delete_source", args: { path: protectedFile } });
+    }
+    if (calls === 6) {
+      assert.match(JSON.stringify(body.messages.at(-1)), /Use a relative file path/);
+      return reply({ tool: "write_source", args: { path: obsolete, contents } });
+    }
+    if (calls === 7) return reply({ tool: "delete_source", args: { path: obsolete } });
+    if (calls === 8) {
+      assert.match(JSON.stringify(body.messages.at(-1)), /deleted/);
+      return reply({ tool: "write_source", args: { path: source, contents } });
+    }
+    assert.equal(calls, 9);
+    assert.deepEqual(tools, ["submit_candidate"]);
+    assert.equal(body.tool_choice, "auto");
+    return reply({ tool: "submit_candidate", args: {} });
+  }, { env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "scripted-provider", APP_ENGINE_IMPLEMENT_MAX_STEPS: "8" } });
+  assert.equal(calls, 9);
+  assert.equal(record.stage, "verification");
+  assert.equal(record.attempts.length, 1);
+  assert.match(record.attempts[0].message, /Acceptance runner is unavailable/);
+  assert.equal(await readFile(join(buildDir, record.attempts[0].source, source), "utf8"), contents);
+  await assert.rejects(readFile(join(buildDir, record.attempts[0].source, obsolete)), { code: "ENOENT" });
+});
+
+test("uncalled oMLX handoff at the tool step cap still verifies completed source", async t => {
+  const source = "pb_hooks/example.pb.js";
+  const contents = "// generated\n";
+  const { record, buildDir, calls } = await buildFixture(t, ({ body, calls }) => {
+    if (calls === 1) {
+      return reply({ tool: "submit_plan", args: { design: "Generate an app.", tasks: ["Create a hook."] } });
+    }
+    if (calls === 2) return reply({ tool: "write_source", args: { path: source, contents } });
+    assert.equal(calls, 3);
+    assert.deepEqual(body.tools.map(tool => tool.function.name), ["submit_candidate"]);
+    assert.deepEqual(body.tool_choice, { type: "function", function: { name: "submit_candidate" } });
+    return reply({ tool: "submit_candidate", args: { invalid: true } });
+  }, {
+    env: {
+      APP_ENGINE_PROVIDER: "omlx", APP_ENGINE_MODEL: "qwen3.8",
+      OMLX_API_KEY: credential, APP_ENGINE_IMPLEMENT_MAX_STEPS: "2",
+    },
+    endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+    authorization: `Bearer ${credential}`,
+  });
+  assert.equal(calls, 3);
+  assert.equal(record.stage, "verification");
+  assert.equal(record.attempts.length, 1);
+  assert.match(record.attempts[0].message, /Acceptance runner is unavailable/);
+  assert.equal(await readFile(join(buildDir, record.attempts[0].source, source), "utf8"), contents);
+  assert.ok(!record.revisionId);
+});
+
+test("an empty tool stage at the step cap cannot reach verification", async t => {
+  const { record, calls } = await buildFixture(t, ({ calls }) => calls === 1
+    ? reply({ tool: "submit_plan", args: { design: "Generate an app.", tasks: ["Create a hook."] } })
+    : reply({ tool: "submit_candidate", args: {} }), {
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "scripted-provider", APP_ENGINE_IMPLEMENT_MAX_STEPS: "1" },
+  });
+  assert.equal(calls, 2);
+  assert.equal(record.status, "failed");
+  assert.equal(record.stage, "implementation");
+  assert.match(record.message, /ended before completing the stage/);
+  assert.equal(record.attempts, undefined);
+});
+
+test("an output limit leaves an actionable diagnostic when planning or empty-source coding is interrupted", async t => {
+  for (const stage of ["planning", "implementation"]) {
+    await t.test(stage, async t => {
+      const stopAtImplementation = stage === "implementation";
+      const { record, calls } = await buildFixture(t, ({ calls }) => calls === 1 && stopAtImplementation
+        ? reply({ tool: "submit_plan", args: { design: "Generate an app.", tasks: ["Create a hook."] } })
+        : reply({ text: "Partial response", finish: "length" }));
+      assert.equal(calls, stopAtImplementation ? 2 : 1);
+      assert.equal(record.status, "failed");
+      assert.equal(record.stage, stage);
+      assert.match(record.message, /model output limit.*APP_ENGINE_MODEL_MAX_OUTPUT_TOKENS/);
+      assert.equal(record.attempts, undefined);
+      assert.ok(!record.revisionId);
+    });
+  }
+});
+
+test("repair changes a short snippet and the final step accepts text completion", async t => {
+  const buildDir = await mkdtemp(join(tmpdir(), "app-engine-model-repair-"));
+  t.after(() => rm(buildDir, { recursive: true, force: true }));
+  await writeFile(join(buildDir, "spec.md"), "An app specification\n");
+  const workspace = await createBuilderWorkspace({ buildDir });
+  const source = "pb_hooks/example.pb.js";
+  const oldText = "return e.html(page);";
+  const newText = "return e.html(200, page);";
+  const prelude = "// Unchanged helper code.\n".repeat(1000);
+  await workspace.writeSource(source, prelude + oldText + "\n");
+  let calls = 0;
+  const builder = createMastraBuilder({
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "scripted-provider", APP_ENGINE_REPAIR_MAX_STEPS: "2" },
+    async fetch(_url, options) {
+      const body = JSON.parse(options.body);
+      const tools = body.tools.map(tool => tool.function.name);
+      calls += 1;
+      if (calls === 1) {
+        assert.ok(tools.includes("read_input"));
+        assert.ok(tools.includes("read_source"));
+        assert.ok(tools.includes("write_source"));
+        assert.ok(tools.includes("replace_source"));
+        assert.match(body.messages.at(-1).content, /last repair submitted identical source/);
+        assert.match(body.messages.at(-1).content, /last repair left the same verification failure/);
+        assert.match(body.messages.at(-1).content, /Make a targeted source edit before handing the candidate back/);
+        assert.match(body.messages.at(-1).content, /replace_source for targeted changes/);
+        return reply({ tool: "replace_source", args: { path: source, oldText, newText } });
+      }
+      assert.deepEqual(tools, ["submit_candidate"]);
+      assert.equal(body.tool_choice, "auto");
+      assert.match(JSON.stringify(body.messages.at(-1)), /replaced/);
+      return reply({ text: "The repair is complete." });
+    },
+  });
+  await builder.repair({
+    workspace,
+    design: "Create an app.",
+    tasks: "Implement the hook.",
+    failure: {
+      attempt: 2,
+      message: "Repair the hook.",
+      previousAttempt: { number: 1, sameSource: true, sameDiagnostic: true },
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(await workspace.readSource(source), prelude + newText + "\n");
+});
+
+test("an invalid planning response retains an actionable planning diagnostic", async t => {
+  const { record, calls } = await buildFixture(t, ({ calls }) => calls === 1
+    ? reply({ tool: "submit_plan", args: { design: "A design with no tasks", tasks: [] } })
+    : reply({ text: "I will plan the app." }));
+  assert.equal(calls, 2);
+  assert.equal(record.status, "failed");
+  assert.equal(record.stage, "planning");
+  assert.match(record.message, /did not return a valid design and task list or a clarification question/);
+  assert.ok(!record.revisionId);
+});
+
+test("a provider error retains an actionable stage diagnostic without persisting the error body", async t => {
+  const { record, calls } = await buildFixture(t, () => Response.json({
+    error: { message: `Credential rejected: ${credential}`, type: "invalid_request_error" },
+  }, { status: 401 }));
+  assert.equal(calls, 1);
+  assert.equal(record.status, "failed");
+  assert.equal(record.stage, "planning");
+  assert.match(record.message, /HTTP 401.*Check the model provider credentials and access/);
+  assert.ok(!record.revisionId);
+});
+
+test("oMLX receives its own credential and Qwen tuning while inspection records safe settings only", async t => {
+  const question = "Is the week selected by default based on the user’s timezone?";
+  const extra = { top_k: 30, min_p: 0.05, enable_thinking: true, thinking_budget: 512 };
+  const { record, calls } = await buildFixture(t, ({ body }) => {
+    assert.equal(body.model, "qwen3.8");
+    assert.equal(body.reasoning_effort, "high");
+    assert.equal(body.max_tokens, 9876);
+    assert.equal(body.temperature, 0);
+    assert.equal(body.top_p, 0.75);
+    for (const [key, value] of Object.entries(extra)) assert.equal(body[key], value);
+    return reply({ text: JSON.stringify({ question }) });
+  }, {
+    env: {
+      APP_ENGINE_PROVIDER: "omlx",
+      APP_ENGINE_MODEL: "qwen3.8",
+      APP_ENGINE_MODEL_BASE_URL: "http://localhost:8011/v1/",
+      OMLX_API_KEY: credential,
+      OPENAI_API_KEY: "do-not-use-openai-key-for-omlx",
+      APP_ENGINE_MODEL_REASONING_EFFORT: "high",
+      APP_ENGINE_MODEL_TEMPERATURE: "0",
+      APP_ENGINE_MODEL_TOP_P: "0.75",
+      APP_ENGINE_MODEL_MAX_OUTPUT_TOKENS: "9876",
+      APP_ENGINE_MODEL_MAX_RETRIES: "1",
+      APP_ENGINE_MODEL_STEP_TIMEOUT_MS: "220000",
+      APP_ENGINE_PLAN_MAX_STEPS: "2",
+      APP_ENGINE_PLAN_TIMEOUT_MS: "120000",
+      APP_ENGINE_MODEL_EXTRA_BODY: JSON.stringify(extra),
+    },
+    endpoint: "http://localhost:8011/v1/chat/completions",
+    authorization: `Bearer ${credential}`,
+  });
+  assert.equal(calls, 1);
+  assert.equal(record.status, "needs-clarification");
+  assert.equal(record.question, question);
+  assert.equal(record.model.provider, "omlx");
+  const settings = record.model.settings;
+  assert.deepEqual(settings.stages.plan, { maxSteps: 2, totalMs: 120_000 });
+  assert.equal(settings.reasoningEffort, "high");
+  assert.equal(settings.temperature, 0);
+  assert.equal(settings.topP, 0.75);
+  assert.equal(settings.maxOutputTokens, 9876);
+  assert.equal(settings.maxRetries, 1);
+  assert.equal(settings.stepMs, 220_000);
+  assert.match(settings.extraBodyDigest, /^sha256:[a-f0-9]{64}$/);
+  for (const key of Object.keys(extra)) assert.equal(settings[key], undefined);
+});
+
+test("switching to OpenAI uses Responses and its native effort field", async t => {
+  const question = "Should weeks follow the user's local calendar?";
+  const { record, calls } = await buildFixture(t, ({ body }) => {
+    assert.equal(body.model, "gpt-5.4");
+    assert.equal(body.reasoning.effort, "high");
+    assert.equal(body.max_output_tokens, 4567);
+    assert.equal(body.parallel_tool_calls, false);
+    assert.equal(body.reasoning_effort, undefined);
+    return Response.json({
+      id: "resp_test", model: "gpt-5.4", created_at: 1, status: "completed",
+      output: [{
+        type: "message", role: "assistant", id: "msg_test",
+        content: [{ type: "output_text", text: JSON.stringify({ question }), annotations: [] }],
+      }],
+      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
+    });
+  }, {
+    env: {
+      APP_ENGINE_PROVIDER: "openai",
+      APP_ENGINE_MODEL: "gpt-5.4",
+      APP_ENGINE_MODEL_BASE_URL: "http://127.0.0.1:8000/v1",
+      OPENAI_API_KEY: credential,
+      OMLX_API_KEY: "do-not-use-omlx-key-for-openai",
+      APP_ENGINE_MODEL_REASONING_EFFORT: "high",
+      APP_ENGINE_MODEL_MAX_OUTPUT_TOKENS: "4567",
+      APP_ENGINE_MODEL_EXTRA_BODY: '{"parallel_tool_calls":false}',
+    },
+    endpoint: "https://api.openai.com/v1/responses",
+    authorization: `Bearer ${credential}`,
+  });
+  assert.equal(calls, 1);
+  assert.equal(record.status, "needs-clarification", record.message);
+  assert.equal(record.question, question);
+});
+
+test("model configuration rejects credential, authority, and request overrides before calling the provider", () => {
+  const local = { APP_ENGINE_PROVIDER: "omlx", APP_ENGINE_MODEL: "qwen3.8", OMLX_API_KEY: credential };
+  for (const [overrides, diagnostic] of [
+    [{ OMLX_API_KEY: "", OPENAI_API_KEY: credential }, /Set OMLX_API_KEY/],
+    [{ APP_ENGINE_MODEL_BASE_URL: "https://api.openai.com/v1" }, /local OpenAI-compatible/],
+    [{ APP_ENGINE_MODEL_BASE_URL: `http://${credential}@127.0.0.1:8000/v1` }, /local OpenAI-compatible/],
+    [{ APP_ENGINE_MODEL_REASONING_EFFORT: "unbounded" }, /supported effort level/],
+    [{ APP_ENGINE_MODEL_TOP_P: "1.1" }, /TOP_P/],
+    [{ APP_ENGINE_REPAIR_MAX_STEPS: "0" }, /REPAIR_MAX_STEPS/],
+    [{ APP_ENGINE_MODEL_EXTRA_BODY: "[1]" }, /JSON object/],
+    [{ APP_ENGINE_MODEL_EXTRA_BODY: '{"tools":[]}' }, /cannot override/],
+    [{ APP_ENGINE_MODEL_EXTRA_BODY: '{"authorization":"config-secret"}' }, /cannot override/],
+    [{ APP_ENGINE_MODEL_EXTRA_BODY: '{"max_completion_tokens":1}' }, /cannot override/],
+  ]) {
+    assert.throws(() => createMastraBuilder({ env: { ...local, ...overrides } }), error => {
+      assert.match(error.message, diagnostic);
+      assert.doesNotMatch(error.message, /private-provider-credential-canary|config-secret/);
+      return true;
+    });
+  }
+});

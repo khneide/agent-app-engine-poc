@@ -1,0 +1,46 @@
+(version 1)
+(deny default)
+
+; Let the system dynamic loader bootstrap the launcher and PocketBase.
+(import "dyld-support.sb")
+(allow process-exec
+  (subpath "/bin")
+  (subpath "/usr/bin")
+  (subpath (param "PACKAGE_DIR")))
+(allow file-read*
+  (subpath "/bin")
+  (subpath "/usr/bin")
+  (subpath "/usr/lib")
+  (subpath "/usr/share")
+  (subpath "/System/Library")
+  (literal "/dev/null")
+  (literal "/dev/urandom")
+  (literal "/private/etc/localtime")
+  (literal "/private/var/select/sh")
+  (subpath (param "PACKAGE_DIR"))
+  (subpath (param "DATA_DIR")))
+(allow file-read-metadata file-test-existence
+  (literal "/tmp")
+  (literal "/var")
+  (literal "/etc")
+  (literal "/private/var/select")
+  (path-ancestors "/System/Volumes/Data/private")
+  (path-ancestors (param "PACKAGE_DIR"))
+  (path-ancestors (param "DATA_DIR")))
+(allow file-write*
+  (literal "/dev/null")
+  (subpath (param "DATA_DIR")))
+(allow sysctl-read)
+(allow system-info (info-type "vfs.disk-space"))
+
+; Accept connections only on the package's assigned loopback port.
+(define loopback-address (string-append "localhost:" (param "PORT")))
+(allow network-bind (local ip loopback-address))
+(allow network-inbound (local ip loopback-address))
+
+; macOS checks sendfile on an accepted TCP socket by local port, without a
+; remote endpoint. Connect and other operations that name a peer stay denied.
+(allow network-outbound
+  (require-all
+    (local tcp (string-append "*:" (param "PORT")))
+    (require-not (remote ip))))

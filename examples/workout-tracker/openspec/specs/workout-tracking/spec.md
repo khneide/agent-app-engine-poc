@@ -7,26 +7,43 @@ Let a user record workout sets during a session and let their wellness agent rev
 ## Requirements
 
 ### Requirement: Record and revisit workout sets
-The app SHALL provide a standalone web form to log the date, exercise, repetitions, set type (warm-up or working), and optional weight. The form SHALL accept nonnegative weights, including decimals, in lb or kg. Sets SHALL remain visible in history after closing the page or restarting the app. History SHALL show the weight and unit or a dash for sets without a weight, including earlier entries.
+The app's root page SHALL provide a form with accessible labels `Date`, `Exercise`, `Repetitions`, `Set type`, `Weight`, and `Weight unit`, and a button named `Log set`. `Date` SHALL accept dates in YYYY-MM-DD format. `Set type` and `Weight unit` SHALL be native selects with visible options `Working` and `Warm-up`, and `lb` and `kg`, respectively. `Weight` SHALL accept a blank value or a nonnegative number, including decimals. Sets SHALL persist after closing the page or restarting the app.
 
 #### Scenario: A logged set persists across a restart
 - **GIVEN** an empty workout history
-- **WHEN** the user logs eight repetitions of bench press at 135.5 lb as a working set on 2026-12-01 through the form
-- **AND** the app restarts and the user reopens its history
-- **THEN** exactly one entry shows bench press, eight repetitions, 135.5 lb, working, and 2026-12-01
+- **WHEN** the user views the week starting 2026-11-30 and uses `Log set` to log eight repetitions of bench press at 135.5 lb as a working set on 2026-12-01
+- **THEN** the set appears in the selected week's history without requiring a separate refresh
+- **AND** after the app restarts and the user reopens the same week's history, exactly one entry shows `2026-12-01`, `bench press`, `8`, `working`, and `135.5 lb`
+
+### Requirement: View a calendar week of workout history
+The app SHALL let the user choose a Monday in YYYY-MM-DD format through a field labeled `Week starting` and a button named `View week`. The action SHALL update the history and count for the week from that Monday through Sunday, and show the selected Monday in YYYY-MM-DD format as visible page text outside the input. The history SHALL use a table with accessible name `Set history` and columns `Date`, `Exercise`, `Repetitions`, `Set type`, and `Weight`.
+
+#### Scenario: The history shows the entries for the selected week
+- **GIVEN** sets logged in the selected week, including earlier entries without a weight
+- **WHEN** the user selects that week
+- **THEN** each recorded set has exactly one table body row with its YYYY-MM-DD date, exercise, numeric repetitions, and set type `working` or `warm-up`
+- **AND** the `Weight` cell shows the entered amount and unit separated by a space, including `0 kg` when entered
+- **AND** a blank `Weight` appears as an em dash (`—`) even when a `Weight unit` was selected
 
 ### Requirement: Report weekly working sets through the UI and MCP
-The app SHALL show the weekly working-set count in the web UI and expose the same count through an MCP operation named `weeklyTotals`. The operation SHALL accept a Monday calendar date named `weekStarting` and return the count as an integer named `workingSets`. The week includes that Monday through the following Sunday.
+The web UI SHALL show only the integer working-set count in a visible element with role `status` and accessible name `Working sets`. The app SHALL expose an MCP Streamable HTTP endpoint at `/mcp` that supports initialization and lists `weeklyTotals` in tool discovery. The tool SHALL accept a Monday in YYYY-MM-DD format as `weekStarting` and return the same count as the UI in the integer field `structuredContent.workingSets`.
 
 #### Scenario: Warm-ups stay visible and only working sets contribute to the count
-- **GIVEN** the user has logged one squat working set at 60 kg, one row working set with the weight field left blank, and one squat warm-up at 0 kg on 2026-12-01
+- **GIVEN** the user has logged a five-repetition squat working set at 60 kg, a ten-repetition row working set with a blank weight and no new unit selection, and a twelve-repetition squat warm-up at 0 kg on 2026-12-01
 - **WHEN** the user views the week starting 2026-11-30
 - **THEN** all three sets appear in the week's history and the displayed count is 2
-- **AND** the weight column shows 60 kg for the squat working set, a dash for the row, and 0 kg for the squat warm-up
+- **AND** the weight column shows `60 kg` for the squat working set, `—` for the row, and `0 kg` for the squat warm-up
 - **AND** calling `weeklyTotals` with `weekStarting` set to `2026-11-30` returns `workingSets` equal to 2
 
 #### Scenario: A week with no entries has a zero count
 - **GIVEN** the only logged sets are dated 2026-12-01
 - **WHEN** the user views the week starting 2026-12-07
 - **THEN** the displayed count is 0
+- **AND** the history shows either the table with zero body rows or a visible message containing `No sets` or `No entries`. Any such message appears outside the table.
 - **AND** calling `weeklyTotals` for that week returns `workingSets` equal to 0
+
+#### Scenario: The MCP endpoint handles GET and rejects invalid origins
+- **WHEN** a client requests an event stream with `GET /mcp` and an absent or same-origin `Origin` header
+- **THEN** the app returns HTTP 405 because it offers no server-sent event stream
+- **WHEN** a request to `/mcp` over GET or POST carries an `Origin` other than the app's own origin
+- **THEN** the app returns HTTP 403

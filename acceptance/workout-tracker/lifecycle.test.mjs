@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -54,6 +54,41 @@ http.createServer((req, res) => res.writeHead(req.url === "/healthz" ? 200 : 404
     assert.equal(existsSync(data), false);
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   }
+});
+
+test("a failed scenario retains sanitized PocketBase request errors before cleaning up", async t => {
+  const options = ["-safe", "-readonly", "-init", "/dev/null", "-json"];
+  if (spawnSync("sqlite3", [...options, ":memory:", "SELECT json_valid('{}');"]).status !== 0) {
+    return t.skip("optional SQLite diagnostic reader is unavailable");
+  }
+  const dir = fixture(t, `
+record("start");
+process.on("SIGTERM", () => {
+  const db = join(data, "auxiliary.db");
+  const request = JSON.stringify({ type: "request", method: "GET", url: "/?token=query-canary", status: 400,
+    error: "ReferenceError: renderPage is not defined at " + join(data, "candidate", "routes.pb.js"),
+    details: { requestBody: "body-canary" } });
+  require("node:child_process").execFileSync("sqlite3", ["-init", "/dev/null", db,
+    "CREATE TABLE _logs (level INTEGER, created TEXT, data TEXT); INSERT INTO _logs VALUES (8, '2026-12-03', '" + request.replaceAll("'", "''") + "');"]);
+  record("term");
+  process.exit(0);
+});
+http.createServer((req, res) => res.writeHead(req.url === "/healthz" ? 200 : 400).end()).listen(port, "127.0.0.1");
+`);
+  await assert.rejects(withScenario(dir, "failed browser case", async app => {
+    const response = await fetch(app.baseURL + "/");
+    await response.body?.cancel();
+    throw new Error(`browser received HTTP ${response.status}`);
+  }), error => {
+    assert.match(error.message, /^failed browser case — browser received HTTP 400/m);
+    assert.match(error.message, /^PocketBase request error \(GET \/, HTTP 400\): ReferenceError: renderPage is not defined at \[local path\]$/m);
+    assert.doesNotMatch(error.message, /query-canary|body-canary|candidate\/routes\.pb\.js/);
+    return true;
+  });
+  const [start, stop] = events(dir);
+  assert.equal(stop.event, "term");
+  assert.equal(existsSync(start.data), false);
+  assert.throws(() => process.kill(start.pid, 0), { code: "ESRCH" });
 });
 
 test("the CLI reports the scenario, readiness expectation, exit code and launcher output", async t => {

@@ -82,38 +82,69 @@ export async function inspectBuild({ stateDir, buildId, spec = false }) {
   return spec ? readBuildFile(join(buildDir, "spec.md")) : record;
 }
 
+export function candidatePackageDirectory(buildDir, attempt) {
+  if (attempt === undefined) return join(buildDir, "package");
+  if (!Number.isSafeInteger(attempt) || attempt < 1) {
+    throw new Error("Candidate attempt must be a positive integer.");
+  }
+  return join(buildDir, "attempts", String(attempt), "package");
+}
+
+async function verificationDigestFailure(packageDir, packageDigest) {
+  try {
+    if (await digestPackage(packageDir) !== packageDigest) {
+      return "The package changed during acceptance verification.";
+    }
+  } catch (error) {
+    return `Could not check the package after acceptance verification: ${error.message}`;
+  }
+}
+
+export async function verifyCandidate({ candidateDir, packageDir, runnerPath, verify = verifyPackage }) {
+  let packageDigest;
+  try {
+    await snapshotPackage(candidateDir, packageDir);
+    packageDigest = await digestPackage(packageDir);
+  } catch (error) {
+    return { status: "failed", message: `Could not snapshot candidate: ${error.message}` };
+  }
+
+  const verification = await verify({ packageDir, runnerPath, packageDigest });
+  if (verification.exitCode !== 0) return { status: "failed", verification };
+  const message = await verificationDigestFailure(packageDir, packageDigest);
+  if (message) return { status: "failed", verification, message };
+  return { status: "passed", packageDigest, verification };
+}
+
+export async function publishRevision({ stateDir, buildId, candidate, attempt, evidence = {} }) {
+  const { packageDigest, verification } = candidate;
+  if (candidate.status !== "passed" || verification?.exitCode !== 0 || !packageDigest) {
+    throw new Error("A candidate must pass acceptance verification before publication.");
+  }
+
+  const buildDir = buildDirectory(stateDir, buildId);
+  const packageDir = candidatePackageDirectory(buildDir, attempt);
+  const message = await verificationDigestFailure(packageDir, packageDigest);
+  const result = message
+    ? { ...evidence, status: "failed", buildId, verification, message }
+    : { ...evidence, status: "passed", buildId, revisionId: `rev-${buildId}`, packageDigest, verification };
+  if (!message && attempt !== undefined) result.packageAttempt = attempt;
+  // The terminal record publishes the completed snapshot and its verification together.
+  await writeBuildRecord(buildDir, result);
+  return result;
+}
+
 export async function buildPackage({ stateDir, specPath, candidateDir, runnerPath }) {
   const submission = await recordSubmission({ stateDir, specPath });
   if (submission.status !== "accepted") return submission;
 
   const { buildId } = submission;
   const buildDir = buildDirectory(stateDir, buildId);
-  const packageDir = join(buildDir, "package");
-  let packageDigest;
-  try {
-    await snapshotPackage(candidateDir, packageDir);
-    packageDigest = await digestPackage(packageDir);
-  } catch (error) {
-    const result = { status: "failed", buildId, message: `Could not snapshot candidate: ${error.message}` };
-    await writeBuildRecord(buildDir, result);
-    return result;
-  }
+  const packageDir = candidatePackageDirectory(buildDir);
+  const candidate = await verifyCandidate({ candidateDir, packageDir, runnerPath });
+  if (candidate.status === "passed") return publishRevision({ stateDir, buildId, candidate });
 
-  const verification = await verifyPackage({ packageDir, runnerPath });
-  let result = { status: "failed", buildId, verification };
-  if (verification.exitCode === 0) {
-    try {
-      if (await digestPackage(packageDir) === packageDigest) {
-        result = { status: "passed", buildId, revisionId: `rev-${buildId}`, packageDigest, verification };
-      } else {
-        result.message = "The package changed during acceptance verification.";
-      }
-    } catch (error) {
-      result.message = `Could not check the package after acceptance verification: ${error.message}`;
-    }
-  }
-
-  // The terminal record publishes the completed snapshot and its verification together.
+  const result = { ...candidate, buildId };
   await writeBuildRecord(buildDir, result);
   return result;
 }
@@ -126,18 +157,20 @@ export async function resolveRevision(stateDir, revisionId) {
   const buildId = revisionId.slice(4);
   if (!buildIdPattern.test(buildId)) throw unavailable();
 
-  const packageDir = join(buildDirectory(stateDir, buildId), "package");
   const record = await inspectBuild({ stateDir, buildId }).catch(error => {
     if (error.code === "ENOENT" || error.cause?.code === "ENOENT") throw unavailable();
     throw error;
   });
   if (record.status !== "passed" || record.revisionId !== revisionId) throw unavailable();
 
+  const packageDir = candidatePackageDirectory(buildDirectory(stateDir, buildId), record.packageAttempt);
   const observedDigest = await digestPackage(packageDir).catch(error => {
     throw new Error(`Could not check the stored package for ${revisionId}: ${error.message}`, { cause: error });
   });
   if (observedDigest !== record.packageDigest) {
     throw new Error(`The stored package for ${revisionId} differs from the verified package.`);
   }
-  return { packageDir, buildId, revisionId };
+  const revision = { packageDir, buildId, revisionId };
+  if (record.packageAttempt !== undefined) revision.isolated = true;
+  return revision;
 }

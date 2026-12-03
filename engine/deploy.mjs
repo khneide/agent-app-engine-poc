@@ -18,7 +18,7 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
   }
 
   signal?.throwIfAborted();
-  const { packageDir } = await resolveRevision(stateDir, revisionId);
+  const { packageDir, isolated } = await resolveRevision(stateDir, revisionId);
   signal?.throwIfAborted();
   const appsDir = resolve(stateDir, "apps");
   const appDir = join(appsDir, appId);
@@ -46,7 +46,7 @@ export async function deployRevision({ stateDir, revisionId, appId, port, signal
     }
 
     await ensureDirectory(dataDir);
-    runtime = await launchPackage({ packageDir, port, dataDir, signal });
+    runtime = await launchPackage({ packageDir, port, dataDir, signal, isolated });
     await runtime.ready();
     if (deployedRevision === undefined) {
       const pending = join(appDir, ".revision.pending");

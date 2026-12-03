@@ -1,0 +1,10 @@
+{
+  "name": "pocketbase-app-engine",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.127",
+    "@mastra/core": "1.87.0",
+    "zod": "4.6.7"
+  }
+}

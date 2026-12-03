@@ -1,9 +1,11 @@
 import { parseArgs } from "node:util";
 import { buildPackage, inspectBuild } from "./build.mjs";
 import { runDeployCommand } from "./deploy-command.mjs";
+import { defaultMaxRepairs, generatePackage } from "./generate.mjs";
 
 const usage = `Usage
   node engine/cli.mjs build --state-dir <dir> --spec <path> --package <dir> --runner <path>
+  node engine/cli.mjs generate --state-dir <dir> --spec <path> --runner <path> [--max-repairs <count>]
   node engine/cli.mjs inspect --state-dir <dir> --build <id> [--spec]
   node engine/cli.mjs deploy --state-dir <dir> --revision <id> --app <id> --port <port>`;
 const buildOptions = {
@@ -11,6 +13,12 @@ const buildOptions = {
   spec: { type: "string" },
   package: { type: "string" },
   runner: { type: "string" },
+};
+const generateOptions = {
+  "state-dir": { type: "string" },
+  spec: { type: "string" },
+  runner: { type: "string" },
+  "max-repairs": { type: "string", default: String(defaultMaxRepairs) },
 };
 const inspectOptions = {
   "state-dir": { type: "string" },
@@ -27,7 +35,9 @@ const deployOptions = {
 function readOptions(args, options) {
   const { values } = parseArgs({ args, options });
   for (const [name, option] of Object.entries(options)) {
-    if (option.type === "string" && !values[name]) throw new Error(`Missing required option --${name}\n${usage}`);
+    if (option.type === "string" && option.default === undefined && !values[name]) {
+      throw new Error(`Missing required option --${name}\n${usage}`);
+    }
   }
   return values;
 }
@@ -38,6 +48,15 @@ try {
     const values = readOptions(args, buildOptions);
     const result = await buildPackage({
       stateDir: values["state-dir"], specPath: values.spec, candidateDir: values.package, runnerPath: values.runner,
+    });
+    console.log(JSON.stringify(result));
+    if (result.status !== "passed") process.exitCode = 1;
+  } else if (command === "generate") {
+    const values = readOptions(args, generateOptions);
+    if (!/^[0-9]+$/.test(values["max-repairs"])) throw new Error("--max-repairs must be a nonnegative integer.");
+    const result = await generatePackage({
+      stateDir: values["state-dir"], specPath: values.spec, runnerPath: values.runner,
+      maxRepairs: Number(values["max-repairs"]),
     });
     console.log(JSON.stringify(result));
     if (result.status !== "passed") process.exitCode = 1;

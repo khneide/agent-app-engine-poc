@@ -1,0 +1,29 @@
+#!/bin/sh
+
+if [ "$#" != 4 ] || [ "$1" != --port ] || [ "$3" != --data-dir ]; then
+    echo 'Usage: start --port PORT --data-dir ABSOLUTE_DIRECTORY' >&2
+    exit 2
+fi
+
+case "$2" in
+    ''|*[!0-9]*) echo 'The port must be between 1 and 65535.' >&2; exit 2 ;;
+esac
+if ! [ "$2" -ge 1 ] || ! [ "$2" -le 65535 ]; then
+    echo 'The port must be between 1 and 65535.' >&2
+    exit 2
+fi
+case "$4" in
+    /*) ;;
+    *) echo 'The data directory must be absolute.' >&2; exit 2 ;;
+esac
+
+package=${0%/*}
+exec "$package/runtime/pocketbase" serve \
+    "--http=127.0.0.1:$2" \
+    "--dir=$4" \
+    "--hooksDir=$package/pb_hooks" \
+    "--migrationsDir=$package/pb_migrations" \
+    "--publicDir=$package/pb_public" \
+    --hooksWatch=false \
+    --automigrate=false \
+    --indexFallback=false

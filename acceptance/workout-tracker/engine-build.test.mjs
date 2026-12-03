@@ -41,6 +41,23 @@ test("the workout build retains the documented warm-up counting failure", async 
   assert.match(verification.stdout, /^PASS A logged set persists across a restart$/m);
 });
 
+test("the workout build retains what the browser rendered when controls are missing", async t => {
+  const fixture = await workoutFixture(t);
+  const path = join(fixture.candidateDir, "pb_hooks", "main.pb.js");
+  const source = await readFile(path, "utf8");
+  const page = "60,33,68,79,67,84,89,80,69 /private/tmp/candidate/internal " + "65,".repeat(180);
+  const handler = 'return require(`${__hooks}/web.js`).showWeek(event);';
+  assert.ok(source.includes(handler));
+  await writeFile(path, source.replace(handler, `return event.html(200, ${JSON.stringify(page)});`));
+
+  const verification = await inspectFailedBuild(fixture);
+  assert.match(verification.stdout, /^PASS Package starts and restarts \(launcher\)$/m);
+  assert.match(verification.stderr, /waiting for getByLabel\('Week starting', \{ exact: true \}\)/);
+  assert.match(verification.stderr, /^Navigation returned HTTP 200 at http:\/\/127\.0\.0\.1:\d+\/\.$/m);
+  assert.match(verification.stderr, /^Visible page text: "60,33,68,79,67,84,89,80,69 \[local path\] [^\n]{1,320}…"$/m);
+  assert.doesNotMatch(verification.stderr, /candidate\/internal/);
+});
+
 test("the workout build retains the failed launcher's exit and output", async t => {
   const fixture = await workoutFixture(t);
   const path = join(fixture.candidateDir, "start");

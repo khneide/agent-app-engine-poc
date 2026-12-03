@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isolatedLaunchCommand } from "./candidate-sandbox.mjs";
 
 const loopback = "127.0.0.1";
 
@@ -20,13 +21,21 @@ async function availablePort(port) {
   return address.port;
 }
 
-export async function launchPackage({ packageDir, port = 0, dataDir, signal }) {
+export async function launchPackage({ packageDir, port = 0, dataDir, signal, isolated = false }) {
   signal?.throwIfAborted();
   port = await availablePort(port);
   signal?.throwIfAborted();
 
   const baseURL = `http://${loopback}:${port}`;
-  const child = spawn(resolve(packageDir, "start"), ["--port", String(port), "--data-dir", resolve(dataDir)], {
+  const command = isolated ? await isolatedLaunchCommand({ packageDir, port, dataDir }) : {
+    executable: resolve(packageDir, "start"),
+    args: ["--port", String(port), "--data-dir", resolve(dataDir)],
+  };
+  const forwardsShutdown = !isolated && command.executable === process.env.APP_ENGINE_CANDIDATE_LAUNCHER;
+  signal?.throwIfAborted();
+  const child = spawn(command.executable, command.args, {
+    cwd: command.cwd,
+    env: command.env,
     detached: true, // Signal the package's process group, including launcher children.
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -61,7 +70,9 @@ export async function launchPackage({ packageDir, port = 0, dataDir, signal }) {
   let stopping;
   function stop() {
     stopping ??= (async () => {
-      signalGroup("SIGTERM");
+      // The engine-owned runner shim forwards the signal once to the sandboxed process.
+      if (forwardsShutdown) child.kill("SIGTERM");
+      else signalGroup("SIGTERM");
       const stopped = await Promise.race([closed.then(() => true), delay(5000, false, { ref: false })]);
       signalGroup("SIGKILL"); // Stop any remaining workers, even if the foreground launcher exited.
       if (!stopped) {

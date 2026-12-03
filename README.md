@@ -4,7 +4,7 @@ A service an expert agent can use to build a durable app for a user. The consumi
 
 Milestone 1 established the hand-built workout reference and independent browser and MCP checks. When a copy counted a warm-up as a working set, the runner reported 3 against an expected 2. [Reference clean-checkout results](openspec/changes/establish-reference-package/evidence.md#clean-checkout) · [Warm-up defect results](openspec/changes/establish-reference-package/evidence.md#warm-up-counting-defect)
 
-Milestone 2 proved the local package lifecycle. The engine validates a submitted OpenSpec, verifies a prepared package, and deploys the tested revision with durable data for each app. Later milestones test generating packages and revising them over existing records. [Lifecycle clean-checkout results](openspec/changes/prove-package-lifecycle/evidence.md)
+Milestone 2 proved the local package lifecycle. The engine validates a submitted OpenSpec, verifies a prepared package, and deploys the tested revision with durable data for each app. [Lifecycle clean-checkout results](openspec/changes/prove-package-lifecycle/evidence.md)
 
 ## Project guide
 
@@ -72,6 +72,12 @@ The command checks startup and restart, then exercises each workout scenario wit
 
 A successful run prints four `PASS` lines covering the launcher, the persisted bench press, the mixed-set history and totals, and the empty week. It exits zero. A failure exits nonzero and prints the scenario, surface, expected result, and observation. Launcher errors include the tail of package output when available.
 
+Use the same prerequisites to run those checks plus the MCP transport checks. The larger run prints a fifth `PASS` when GET returns HTTP 405 for an event stream request and both methods return HTTP 403 for an invalid Origin. Use the executable as the `--runner` value to include these checks in a build.
+
+```sh
+acceptance/workout-tracker/check-with-transport --package "$PWD/examples/workout-tracker/reference"
+```
+
 Run the lifecycle regression checks with `node --test acceptance/workout-tracker/lifecycle.test.mjs`. They exercise data reuse, scenario isolation, and shutdown after errors using disposable launchers. The hanging launcher takes about 35 seconds to reach its readiness and shutdown deadlines.
 
 ## Build and deploy a tested revision
@@ -112,10 +118,65 @@ The command runs in the foreground and prints JSON with `status: "ready"`, `appI
 Run the package lifecycle checks from the repository root after preparing the package and installing the runner.
 
 ```sh
-node --test engine/*.test.mjs acceptance/workout-tracker/*.test.mjs
+node --test engine/build.test.mjs engine/deploy.test.mjs engine/package.test.mjs engine/validate.test.mjs \
+  acceptance/workout-tracker/engine-*.test.mjs acceptance/workout-tracker/lifecycle.test.mjs
 ```
 
 The checks exercise strict submission validation, retained build evidence, the independent runner, and deployment across fresh CLI invocations. The workout checks include the known warm-up defect, a failed launcher, a first deployment after candidate removal, and record retention and isolation across app IDs.
+
+## Generate and verify a package
+
+Generation requires macOS with `/usr/bin/sandbox-exec`, Node.js 22.13+ with npm, the OpenSpec CLI on `PATH`, Python 3.8+, and writable temporary storage. Install the browser and MCP dependencies under [Check a workout package](#check-a-workout-package), then run `npm ci` at the repository root. The engine downloads the pinned PocketBase and HTMX releases with curl and verifies their SHA-256 digests. For an offline runtime install, set `APP_ENGINE_RUNTIME_ASSETS` to a directory containing the pinned PocketBase archive for your platform and the pinned `htmx.min.js`. See the exact filenames and hashes in the [runtime pins](engine/package-assets/pins.json) and [release preparation script](engine/package-assets/prepare.py).
+
+Run the deterministic suite after also preparing the workout reference. This suite uses scripted builder outputs and exercises real candidate startup, browser and MCP checks, bounded repair, and deployment. It needs no model service or credentials.
+
+```sh
+node --test engine/*.test.mjs acceptance/workout-tracker/*.test.mjs
+```
+
+For the opt-in live run, start oMLX with Qwen3.8 available through its local OpenAI-compatible endpoint. In an ignored `.env.milestone3.local` file, set the model ID reported by your server and add its API key. [oMLX setup](https://github.com/jundot/omlx#getting-started)
+
+```dotenv
+APP_ENGINE_PROVIDER=omlx
+APP_ENGINE_MODEL=Qwen3.8-27B-4bit
+APP_ENGINE_MODEL_BASE_URL=http://127.0.0.1:8000/v1
+OMLX_API_KEY=
+```
+
+The engine also accepts `APP_ENGINE_PROVIDER=openai`, a model with tool support in `APP_ENGINE_MODEL`, and `OPENAI_API_KEY`. The OpenAI provider sends the build inputs to the OpenAI API.
+
+Use the optional settings in [.env.example](.env.example) to control reasoning effort, sampling, output length, and planning, implementation, and repair limits. `APP_ENGINE_MODEL_EXTRA_BODY` accepts a JSON object with provider-specific generation options. Review that value when selecting a different provider.
+
+The [live verification record](openspec/changes/generate-app-package/evidence.md#live-verification) captures the exact settings and outcomes of the observed oMLX runs.
+
+Run generation from the repository root. The workspace starts empty. The model receives the accepted spec, pinned stack guidance, and generic package contract. The existing workout runner checks the generated app with its own disposable data.
+
+```sh
+state_dir="$(mktemp -d "${TMPDIR:-/tmp}/app-engine-generated.XXXXXX")"
+node --env-file=.env.milestone3.local engine/cli.mjs generate --state-dir "$state_dir" \
+  --spec "$PWD/examples/workout-tracker/openspec/specs/workout-tracking/spec.md" \
+  --runner "$PWD/acceptance/workout-tracker/check-with-transport" --max-repairs 10 \
+  > "$state_dir/generation.json"
+cat "$state_dir/generation.json"
+```
+
+The example allows ten repairs. Omitting `--max-repairs` allows two repairs and up to three verification attempts. A passing build exits zero and records the five workout and transport checks under `verification.stdout`, along with its `buildId`, `revisionId`, and package digest. A failed build exits 1. Inspect its ID to find the failed stage, runner output, and attempts. A result with `status: "needs-clarification"` includes the builder's question.
+
+```sh
+build_id="$(node -p 'require(process.argv[1]).buildId' "$state_dir/generation.json")"
+node engine/cli.mjs inspect --state-dir "$state_dir" --build "$build_id"
+node engine/cli.mjs inspect --state-dir "$state_dir" --build "$build_id" --spec
+```
+
+Inspection shows the model and input versions, design and task paths, and each attempt's retained source and verification result. The paths are relative to `$state_dir/builds/$build_id`. Invalid submissions return strict diagnostics before the engine assigns a build ID.
+
+Deploy a passing revision using a free loopback port. The app reports `status: "ready"` and opens with empty history. Stop it with Ctrl-C.
+
+```sh
+revision_id="$(node -p 'require(process.argv[1]).revisionId' "$state_dir/generation.json")"
+node engine/cli.mjs deploy --state-dir "$state_dir" --revision "$revision_id" \
+  --app generated-workout --port 8090
+```
 
 ## Validate the specifications
 
