@@ -70,7 +70,9 @@ Rehearse the original request against the draft. Can the intended user complete 
 
 ## Submit and deploy
 
-1. Call `submit_build` with the complete `spec` and a `requestId`. For an update, also send the live revision as `baseRevisionId` and keep that value for deployment. If the submission reply is lost, reuse the same ID and inputs.
+1. Call `submit_build` with the complete `spec` and a `requestId`. For an update, also send the live revision as `baseRevisionId` and keep that value for deployment.
+   - If the client rejects the JSON or arguments before invocation, use its diagnostic and the advertised schema to correct the call. In a wrapper with `name` and `arguments` fields, put both in the same entry. Retry through the installed MCP tool with the intended spec, base revision, and request ID.
+   - If the submission reply is missing or delivery is uncertain, replay the exact inputs and request ID to recover the build ID. If the engine returns an input diagnostic, address the reported issue before submitting changed inputs with a new ID.
 2. Keep the returned `buildId` and inspect progress with `get_build`. Use `view: "summary"` when the tool schema offers it. An older gateway accepts just the `buildId` for polling. If it is still pending when the turn ends, report the ID so you can resume inspection.
 3. After a build passes, send its `revisionId` to `deploy_app` unless the user asked for a build only. For a new app, choose a stable `appId` and a display `name`. For an update, send the original `appId`, the passing build's `revisionId`, and the exact `baseRevisionId` from the submission as `expectedBase`. If deployment reports a conflict, inspect the current app before preparing a new build based on its live revision.
 
@@ -99,3 +101,5 @@ Start with the `get_build` summary when supported. Request `view: "full"` if the
 The engine handles correction of rejected check plans and repair of failed candidates. Preserve a valid, clear spec through planning, provider, and candidate failures. Correct the spec only when validation identifies invalid input or the spec leaves the user's intended behavior unclear or misstated. Bring any unresolved `needs-clarification` question to the user. Submit the complete corrected spec with a new `requestId` once the intended behavior is clear.
 
 A request to inspect a failure ends with the findings. For an explicitly requested fresh attempt of the same build, retrieve the exact accepted spec with `includeSpec: true` and submit it against the original base, if any, with a new `requestId`.
+
+Treat editing this skill as a separate task that requires an explicit request.

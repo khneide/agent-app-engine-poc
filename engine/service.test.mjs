@@ -166,7 +166,10 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   assert.equal(accepted.buildId, duplicate.buildId);
   assert.ok([accepted.status, duplicate.status].includes("accepted"));
   await first.close();
-  const pending = await untilBuild(second, accepted.buildId, result => result.stage === "verification-planning",
+  // Recover the build ID using only the original submission inputs.
+  const replay = await call(second, "submit_build", request);
+  assert.equal(replay.buildId, accepted.buildId);
+  const pending = await untilBuild(second, replay.buildId, result => result.stage === "verification-planning",
     { view: "summary", includeSpec: true });
   assert.deepEqual(pending, {
     buildId: accepted.buildId, status: "generating", stage: "verification-planning", spec: submitted,

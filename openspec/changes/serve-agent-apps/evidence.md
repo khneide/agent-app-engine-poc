@@ -88,6 +88,12 @@ In the same session, Hermes omitted `arguments` from the empty-list read and `ex
 
 A separate loopback replay used copies of the archived swatch packages. Omitting either field reproduced the rejection. The skill's read example returned an empty list. The update example, with the archived revision IDs, deployed successfully and preserved a row saved under the base. A subsequent update call with the stale base returned a conflict and the updated app continued to serve the row.
 
+### Correct the tool call before submitting again
+
+In the December 4 Hermes swatch session, Hermes rejected five `submit_build` attempts before invoking MCP. The five stored calls contained four distinct nested call strings. Each had one extra closing brace between the arguments object and the tool name. The installed skill attributed the error to a payload size limit and directed the agent to bypass its MCP connection.
+
+A read-only replay fed the stored arguments to Hermes's own call normalizer. It reproduced each recorded JSON diagnostic and returned no calls to dispatch. Removing one brace from each string made the normalizer return the complete submission with its spec, base revision, and request ID. The skill now directs the agent to correct local validation errors in the installed tool call and to replay the same inputs and ID if delivery is uncertain. The [loopback service test](../../../engine/service.test.mjs) recovers the existing build ID after disconnecting and inspects the build using that recovered identity.
+
 ## Clean-workspace service verification
 
 The verification copied 240 tracked and newly added source files into a temporary workspace with an empty service state directory. The copy excluded Git metadata, previous builds, app data, dependency directories, and prepared binaries. Both `npm ci` commands used the offline cache. Reference preparation verified the pinned PocketBase 0.40.6 and HTMX 4.0.2 assets, and Playwright used the cached Chromium headless shell. The run used macOS ARM64, Node.js 24.15.0, OpenSpec CLI 1.17.0, and the native macOS SQLite CLI.

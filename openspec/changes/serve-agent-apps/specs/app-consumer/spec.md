@@ -81,6 +81,19 @@ The skill SHALL guide the agent to write a complete, strict OpenSpec with observ
 - **WHEN** the agent reviews the draft for strict OpenSpec submission
 - **THEN** it shortens the body by moving examples into scenarios or splitting distinct behaviors into requirements
 
+### Requirement: Recover a build submission using the configured tool
+The skill SHALL distinguish local call validation from engine diagnostics. A retry of the same intended submission SHALL use the configured MCP tool, the same spec and base revision, if any, and the same request ID.
+
+#### Scenario: The client rejects malformed call JSON
+- **GIVEN** the client rejects a malformed tool-call wrapper before invoking the engine
+- **WHEN** the agent handles the local diagnostic
+- **THEN** it corrects the call structure against the advertised schema and retries the same intended submission through the configured MCP tool
+
+#### Scenario: The build submission reply is lost after acceptance
+- **GIVEN** the engine accepted a submission and the agent has no reply
+- **WHEN** the agent retries with the same request ID and identical inputs
+- **THEN** it uses the recovered build ID to inspect the original build
+
 ### Requirement: Report evidence from the deployed revision
 The skill SHALL guide the agent to report build status and the outcomes it observes on the deployed revision. It SHALL check requested visual behavior in a browser when possible and disclose gaps. It SHALL use successful live reads to check known records from the base when feasible and keep verification read-only unless the user requests a live write.
 
