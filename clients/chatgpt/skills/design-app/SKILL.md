@@ -29,7 +29,7 @@ If a ready app has only MCP, explain that the user can use it through chat and g
 
 1. Start with a realistic request the user will make **after deployment**. Identify who acts, which surface they use (browser or MCP), what they supply, what changes, and what they can observe afterward. Give chat actions a declared operation, its read or write effect, named inputs, and the result another agent can use.
 2. Before submitting a build, work through the user's example with each plausible rule. If the rules give different results and the conversation leaves the choice open, ask which result the user expects and wait for their answer before submitting. Ask one focused question using the example, such as “If you finish the same book twice, should the total be 1 or 2?” Proceed directly when the intended result is clear.
-3. Use the outline below. Give each requirement concrete starting data, an action, and an observable result. Include an empty result, boundary, retry, or restart when it changes what success means for this user. Leave implementation details to the builder. Scenario data belongs in verification and the new deployment starts empty.
+3. Use the outline below. Keep each new or edited requirement body comfortably under 500 characters. Strict OpenSpec rejects bodies longer than 500 characters. State one behavior per requirement and put concrete examples and relevant edge cases in Given/When/Then scenarios. Include an empty result, boundary, retry, or restart when it changes what success means for this user. Leave implementation details to the builder. Scenario data belongs in verification and the new deployment starts empty.
 4. For a revision, get the live revision and build ID from `describe_app`, then call `get_build` with that `buildId` and `includeSpec: true`. Use `view: "summary"` when the tool schema offers it. Start from the returned `spec` and copy unaffected requirement and scenario blocks verbatim, including their headings and steps. This lets verification reuse their existing checks. Add new behavior in new blocks and edit existing blocks where the requested behavior changes their expectations. Update the purpose only as needed. Add a scenario that creates a concrete record under the base and shows the expected result when the user exercises the new behavior on that record after the update. Before submitting, compare the complete revision with the accepted spec and restore incidental edits. The builder inspects the existing implementation and decides how to change it.
 
 ```markdown
@@ -47,6 +47,15 @@ The app SHALL [provide a behavior through the requested surface].
 - **GIVEN** [concrete starting state]
 - **WHEN** [actor takes an action with example inputs]
 - **THEN** [exact visible or returned result]
+```
+
+For a visual change, specify the smallest observable outcome that fulfills the request. A swatch page can require one row per saved swatch with its name in the saved family's color. Use representative RGB hex values in the scenario to make the color checkable, and leave any unspecified palette and fallback choices to the builder.
+
+```markdown
+#### Scenario: Earlier swatches with the same name show their own family colors
+- **GIVEN** the user saved two `River Ink` swatches under the base revision, one `blue` and one `red`
+- **WHEN** the user opens the swatch page in the updated app
+- **THEN** the page shows two rows for `River Ink`, with the name rendered in `#1e3a8a` for the blue swatch and `#9e2b25` for the red swatch
 ```
 
 For a headless creation example, see the [reading log](references/reading-log.md). For a complete revised spec with a browser observation on earlier data, see the [parts inventory](references/parts-inventory-update.md).

@@ -69,6 +69,18 @@ The skill SHALL guide the agent to write a complete, strict OpenSpec with observ
 - **WHEN** the agent prepares the revision from the accepted spec
 - **THEN** it edits the affected blocks to reflect the requested behavior and copies the unrelated blocks verbatim
 
+#### Scenario: A browser request leaves the palette open
+- **GIVEN** the user asks for a swatch listing with each ink name in its saved family's color
+- **WHEN** the agent authors the revision
+- **THEN** the new requirement describes the listing and its family-colored names
+- **AND** a scenario checks separate rows for two prior swatches with the same name and different families
+- **AND** the builder can choose the rest of the palette and how to render unrecognized families
+
+#### Scenario: A draft requirement body exceeds the strict validation limit
+- **GIVEN** a new or edited requirement body is longer than 500 characters
+- **WHEN** the agent reviews the draft for strict OpenSpec submission
+- **THEN** it shortens the body by moving examples into scenarios or splitting distinct behaviors into requirements
+
 ### Requirement: Report build failures from observed evidence
 The skill SHALL guide the agent to report the failed stage and observations from build inspection. Causal claims SHALL be supported by the diagnostic evidence. Planner, provider, and candidate failures SHALL preserve a valid, clear spec.
 

@@ -62,6 +62,12 @@ Later in that Ink Swatch Log session, Hermes retrieved the accepted live spec an
 
 The `revision` and `headless-browser` cases compare each submitted spec with the exact accepted spec from the live base and report missing verbatim blocks. Scripted Hermes submissions exercised both observations through the loopback gateway. In each case, the harness recognized an additive spec with a changed purpose and the original blocks. It identified the original scenario as missing when the paired submission changed only a verb in that scenario. All four submissions named the correct base revision, and both prior rows remained available in every run. Evaluating live consumer adherence requires a model run.
 
+### Keep browser changes scoped and valid
+
+In December 4 Hermes swatch session, the user requested a listing with each ink name in its family's color. The draft added a twelve-family palette and promised visually distinct colors for arbitrary unrecognized names. Two gateway submissions failed strict OpenSpec validation for a requirement body over 500 characters,.
+
+The skill's revised example checks that two earlier swatches with the same name appear in separate rows with their own colors. The example passed strict validation, and the browser outcome checks recognized both computed colors and the exact row count. The [validator regression](../../../engine/validate.test.mjs) confirmed that OpenSpec CLI 1.17.0 accepts a 500-character body and that the engine rejects a 501-character body before recording a build.
+
 ### Report the observed build failure
 
 In the same Ink Swatch Log session, the build exhausted its repairs at verification. The last attempt replay-verified both `addSwatch` calls for the duplicate-name scenario. `listSwatches` returned one of the two expected items. In the ordering scenario it returned Montblanc Permanent Blue-Black first, where the check expected Aurora Black. Hermes attributed the missing row to an overwrite and rewrote the accepted spec. The retained candidate source shows that the list operation fetched at most one record before sorting. The skill now calls for reporting the failed observation and preserving a valid spec on build failures.
