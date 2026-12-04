@@ -71,6 +71,112 @@ test("derived browser and MCP checks observe a real packaged app across a restar
     ["1", [["2026-12-01", "bench press", "5", "working", "—"]], { workingSets: 1 }]);
 });
 
+const listingSpec = `# Sample Listing Specification
+
+## Purpose
+
+Show sample names alongside their assigned families on a browser page.
+
+## Requirements
+
+### Requirement: Browse the sample listing
+The app SHALL show the assigned color of each sample name beside its family in a Samples table.
+
+#### Scenario: Read the colored names and associated families in order
+- **WHEN** the user opens the browser listing
+- **THEN** the page shows exactly three rows ordered \`Amber\`, \`Falcon\`, \`Falcon\`
+- **AND** each row shows its family beside the name: green, blue, and red respectively
+- **AND** the names render in the assigned colors: \`#196e46\`, \`#1e3a8a\`, and \`#9e2b25\` respectively
+
+#### Scenario: The empty view has zero rows
+- **WHEN** the user opens the empty browser listing
+- **THEN** the page shows no sample rows
+`;
+const sampleRows = [["Amber", "green"], ["Falcon", "blue"], ["Falcon", "red"]];
+const sampleColors = { green: "#196e46", blue: "#1e3a8a", red: "#9e2b25" };
+const listingChecks = [
+  {
+    scenario: "S1",
+    steps: [
+      { action: "open", path: "/" },
+      { action: "assert-table", name: "Samples", comparison: "equals", rows: sampleRows },
+      ...sampleRows.map(([text, family], index) => ({
+        action: "assert-color", text, expected: sampleColors[family], row: { table: "Samples", index },
+      })),
+    ],
+  },
+  {
+    scenario: "S2",
+    steps: [
+      { action: "open", path: "/?empty=true" },
+      { action: "assert-table", name: "Samples", comparison: "equals", rows: [], allowMissing: true },
+    ],
+  },
+];
+
+test("derived browser checks observe computed colors and exact rows in a package", async t => {
+  const reversed = sampleRows.toReversed();
+  const mismatched = [["Amber", "blue"], ["Falcon", "green"], ["Falcon", "red"]];
+  for (const variant of [
+    { name: "correct rendering" },
+    { name: "wrong computed color", failedAction: "assert-color", observed: "rgb(0, 0, 0)" },
+    { name: "reversed rows", rows: reversed, failedAction: "assert-table", observed: reversed },
+    { name: "unpaired cells", rows: mismatched, failedAction: "assert-table", observed: mismatched },
+  ]) {
+    await t.test(variant.name, async t => {
+      const { root, generate } = await generationFixture(t);
+      const specPath = join(root, "spec.md");
+      await writeFile(specPath, listingSpec);
+      const rows = (variant.rows ?? sampleRows).map(([name, family]) =>
+        `<tr class="${family}"><th scope="row">${name}</th><td>${family}</td></tr>`).join("");
+      const styles = Object.entries(sampleColors).map(([family, color]) =>
+        `.${family} { color: ${variant.failedAction === "assert-color" && family === "blue" ? "black" : color} }`).join("");
+      const listing = `<style>${styles} td { color: black }</style>
+        <table aria-label="Samples">
+          <thead><tr><th scope="col">Name</th><th scope="col">Family</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+      const result = await generate({
+        specPath, runnerPath: undefined, maxRepairs: 0,
+        verificationPlanner: { plan: () => ({ status: "planned", checks: listingChecks }) },
+        builder: {
+          identity: { provider: "scripted", model: "sample-listing" },
+          plan: () => ({ design: "Serve a sample listing.", tasks: ["Render the samples."] }),
+          async implement({ workspace }) {
+            await workspace.writeSource("pb_hooks/app-surfaces.json", '{"browser":{"path":"/"}}');
+            await workspace.writeSource("pb_hooks/listing.pb.js", `
+              routerAdd("GET", "/healthz", e => e.json(200, { status: "ok" }));
+              routerAdd("GET", "/{\$}", e => e.html(200, e.request.url.query().get("empty")
+                ? "<p>No entries</p>" : ${JSON.stringify(listing)}));
+            `);
+          },
+        },
+      });
+      assert.equal(result.status, variant.failedAction ? "failed" : "passed", result.message);
+      const [populated, empty] = result.verification.scenarios;
+      assert.deepEqual(empty.steps.at(-1).observed, []);
+      assert.equal(empty.status, "passed");
+      if (variant.failedAction) {
+        assert.equal(result.revisionId, undefined);
+        const failed = populated.steps.find(step => step.status === "failed");
+        assert.equal(failed.action, variant.failedAction);
+        assert.deepEqual(failed.observed, variant.observed);
+        if (variant.failedAction === "assert-color") {
+          assert.equal(failed.target, "Falcon");
+          assert.deepEqual(failed.row, { table: "Samples", index: 1 });
+          assert.equal(failed.expected, "rgb(30, 58, 138)");
+        } else {
+          assert.deepEqual(failed.expected, sampleRows);
+        }
+      } else {
+        assert.ok(result.revisionId);
+        assert.deepEqual(populated.steps.filter(step => step.action === "assert-color").map(step => step.observed),
+          ["rgb(25, 110, 70)", "rgb(30, 58, 138)", "rgb(158, 43, 37)"]);
+      }
+    });
+  }
+});
+
 test("the verification browser cannot follow a redirect outside the package origin", async t => {
   let received = 0;
   const external = createServer((_request, response) => {

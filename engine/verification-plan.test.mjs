@@ -128,6 +128,95 @@ test("ambiguous and unsupported outcomes are inspectable without starting the bu
   }
 });
 
+test("verification planning rejects visible-text substitutes for browser outcomes", async t => {
+  const submission = `# Sample Listing Specification
+
+## Purpose
+
+Browse sample names and their assigned families in a browser to compare catalog entries.
+
+## Requirements
+
+### Requirement: Browse the listing page
+The browser page SHALL show the samples, their color, and their family.
+
+#### Scenario: View the populated listing
+- **WHEN** the user opens the browser listing
+- **THEN** the page shows three rows sorted by name
+- **AND** each row also shows the associated family
+- **AND** the names render in their colors #196e46, #1e3a8a, and #9e2b25 respectively
+
+#### Scenario: View the empty listing
+- **WHEN** the user opens the browser listing without saved samples
+- **THEN** the page shows no sample rows
+`;
+  const { stateDir, specPath } = await fixture(t, submission);
+  const result = await generatePackage({
+    stateDir, specPath,
+    builder: { get identity() { assert.fail("The builder should not start"); } },
+    verificationPlanner: {
+      plan({ scenarios }) {
+        assert.equal(scenarios[0].browserObservations.length, 2);
+        assert.equal(scenarios[1].browserObservations.length, 1);
+        return {
+          status: "planned",
+          checks: [
+            { scenario: "S1", steps: [empty.steps[0], { action: "assert-visible", text: "Falcon", count: 2 }] },
+            { scenario: "S2", steps: [empty.steps[0], { action: "assert-visible", text: "No samples" }] },
+          ],
+        };
+      },
+    },
+  });
+  assert.equal(result.status, "failed", JSON.stringify(result.diagnostics ?? result.message));
+  assert.equal(result.stage, "verification-planning");
+  assert.equal(result.revisionId, undefined);
+  const [colors, rows, emptyRows] = result.diagnostics;
+  assert.equal(colors.code, "missing-browser-assertion");
+  assert.equal(colors.scenario, "View the populated listing");
+  assert.match(colors.message, /assert-color.*rgb\(25, 110, 70\)/);
+  assert.equal(rows.scenario, "View the populated listing");
+  assert.match(rows.message, /assert-table.*exactly 3 data rows.*specified row order.*associated values/);
+  assert.equal(emptyRows.scenario, "View the empty listing");
+  assert.match(emptyRows.message, /assert-table.*exactly 0 data rows/);
+  const buildDir = buildDirectory(stateDir, result.buildId);
+  await assert.rejects(access(join(buildDir, "workspace")), { code: "ENOENT" });
+  await assert.rejects(access(join(buildDir, "checks.json")), { code: "ENOENT" });
+});
+
+test("a browser plan must compare complete ordered rows and all specified color targets", async t => {
+  const submission = spec.replace("the Stock table shows a M6 nut with count 3", [
+    "the Stock table shows exactly two ordered rows",
+    "- **AND** each row shows the part name beside its count",
+    "- **AND** both names render in color #123",
+  ].join("\n"));
+  const colors = ["M6 nut", "M8 nut"].map(text => ({ action: "assert-color", text, expected: "#112233" }));
+  const rows = [["M6 nut", "3"], ["M8 nut", "4"]];
+  const validTable = { ...stock, rows };
+  for (const [table, colorSteps, message] of [
+    [{ ...validTable, comparison: "contains" }, colors, /specified row order/],
+    [{ ...validTable, rows: [["M6 nut"], ["M8 nut"]] }, colors, /associated values/],
+    [stock, colors, /exactly 2 data rows/],
+    [validTable, [colors[0], colors[0]], /assert-color/],
+    [validTable, [{ ...colors[0], expected: "#999" }, colors[1]], /assert-color/],
+    [validTable, colors],
+  ]) {
+    const { root } = await fixture(t, submission);
+    const result = await deriveVerification({
+      buildDir: root,
+      planner: { plan: () => ({ status: "planned", checks: [empty, {
+        scenario: "S2", steps: [...save, table, ...colorSteps],
+      }] }) },
+    });
+    if (message) {
+      assert.equal(result.status, "failed");
+      assert.match(result.diagnostics[0].message, message);
+    } else {
+      assert.equal(result.status, "planned");
+    }
+  }
+});
+
 test("the oMLX verifier uses its local planning deadlines and schema-constrained output without builder tools", async () => {
   let request;
   const planner = createMastraVerificationPlanner({

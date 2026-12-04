@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { appOriginURL, appWriteReceipt, connectAppMcp } from "./app-mcp.mjs";
 import { launchPackage } from "./runtime.mjs";
+import { rgbColor } from "./verification-browser-outcomes.mjs";
 
 const timeout = 5000;
 
@@ -82,13 +83,24 @@ async function pollAssertion(observe, predicate) {
   } while (true);
 }
 
-async function tableRows(table) {
-  const rows = [];
-  for (const row of await table.getByRole("row").all()) {
-    const cells = await row.getByRole("cell").or(row.getByRole("rowheader")).allInnerTexts();
-    if (cells.length) rows.push(cells.map(cell => cell.trim()));
-  }
-  return rows;
+function dataCells(scope) {
+  return scope.getByRole("cell").or(scope.getByRole("rowheader")).filter({ visible: true });
+}
+
+function dataRows(page, table) {
+  return table.getByRole("row").filter({ visible: true, has: dataCells(page) });
+}
+
+function visibleTable(page, name) {
+  return page.getByRole("table", { name, exact: true }).filter({ visible: true });
+}
+
+async function tableRows(page, table, allowMissing) {
+  const matches = await table.count();
+  if (matches === 0) return allowMissing ? [] : { missing: true };
+  if (matches !== 1) return { matchingTables: matches };
+  const rows = await dataRows(page, table).all();
+  return Promise.all(rows.map(async row => (await dataCells(row).allInnerTexts()).map(text => text.trim())));
 }
 
 async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, env, getBrowser }) {
@@ -213,11 +225,23 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
         assertObservation(entry, step.expected, observed);
         break;
       }
+      case "assert-color": {
+        const property = step.property ?? "color";
+        const expected = rgbColor(step.expected);
+        Object.assign(entry, { expected, property, ...(step.row && { row: step.row }) });
+        const scope = step.row ? dataRows(page, visibleTable(page, step.row.table)).nth(step.row.index) : page;
+        const locator = scope.getByText(step.text, { exact: true }).filter({ visible: true });
+        const observed = await pollAssertion(
+          () => locator.evaluate((element, key) => getComputedStyle(element).getPropertyValue(key), property),
+          color => color === expected,
+        );
+        assertObservation(entry, expected, observed);
+        break;
+      }
       case "assert-table": {
-        const locator = page.getByRole("table", { name: step.name, exact: true });
-        await locator.waitFor({ state: "visible" });
+        const locator = visibleTable(page, step.name);
         const matches = step.comparison === "equals" ? isDeepStrictEqual : contains;
-        const observed = await pollAssertion(() => tableRows(locator), rows => matches(rows, step.rows));
+        const observed = await pollAssertion(() => tableRows(page, locator, step.allowMissing), rows => matches(rows, step.rows));
         assertObservation(entry, step.rows, observed, step.comparison);
         break;
       }

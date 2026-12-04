@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { browserOutcomes, hexColor } from "./verification-browser-outcomes.mjs";
 
 const text = z.string().min(1).max(4000);
 const id = z.string().regex(/^[SB][1-9]\d*$/);
@@ -30,7 +31,17 @@ const step = z.discriminatedUnion("action", [
     name: text.optional(), comparison, expected: text,
   }),
   action("assert-value", { label: text, expected: z.string().max(4000) }),
-  action("assert-table", { name: text, comparison, rows: z.array(z.array(text)).max(1000) }),
+  action("assert-color", {
+    text,
+    expected: z.string().regex(hexColor, "Use an RGB hex color such as #123456."),
+    property: z.enum(["color", "background-color"]).optional(),
+    row: z.strictObject({ table: text.optional(), index: count }).optional(),
+  }),
+  action("assert-table", {
+    name: text.optional(), comparison, rows: z.array(z.array(text)).max(1000),
+    allowMissing: z.boolean().optional(),
+  }).refine(step => !step.allowMissing || (step.comparison === "equals" && step.rows.length === 0),
+    "An absent table can only represent an empty listing."),
   action("restart"),
 ]);
 const steps = z.array(step).min(1).max(100);
@@ -162,6 +173,15 @@ function scenarioById(scenarios, id) {
   return scenario;
 }
 
+function withBrowserObservations(scenario) {
+  const observations = browserOutcomes(scenario).map(outcome => outcome.description);
+  return observations.length ? { ...scenario, browserObservations: observations } : scenario;
+}
+
+function missingBrowserOutcomes(scenario, steps) {
+  return browserOutcomes(scenario).filter(outcome => !outcome.covered(steps));
+}
+
 function buildCases(plan, scenarios, prior) {
   const cases = plan.checks.map(({ scenario, steps }) => freshCase(scenarioById(scenarios, scenario), steps));
   const changes = (plan.baseChanges ?? []).map(change => {
@@ -181,7 +201,9 @@ function buildCases(plan, scenarios, prior) {
     if (changes.some(change => change.baseScenario.id === scenario)) {
       throw new Error(`Acceptance plan replaces and also tests the prior expectation for ${baseScenario.name}.`);
     }
-    if (retainedChecks.length) throw new Error(`Reuse the retained checks for ${baseScenario.name}.`);
+    if (retainedChecks.length && !missingBrowserOutcomes(baseScenario, retainedChecks.flat()).length) {
+      throw new Error(`Reuse the retained checks for ${baseScenario.name}.`);
+    }
     cases.push(freshCase(baseScenario, steps, true));
   }
 
@@ -223,6 +245,23 @@ function buildCases(plan, scenarios, prior) {
   return { cases, changes };
 }
 
+function browserDiagnostics(cases, scenarios, prior, changes) {
+  const checked = [
+    ...scenarios,
+    ...prior.filter(scenario => !scenarios.some(item => sameScenario(item, scenario))
+      && !changes.some(change => change.baseScenario.id === scenario.id)),
+  ];
+  return checked.flatMap(scenario => {
+    const steps = cases.filter(item => sameScenario(item.scenario, scenario))
+      .flatMap(item => item.steps ?? item.candidateSteps);
+    return missingBrowserOutcomes(scenario, steps).map(outcome => ({
+      code: "missing-browser-assertion",
+      scenario: scenario.name,
+      message: `To verify this scenario, ${outcome.description}.`,
+    }));
+  });
+}
+
 export async function deriveVerification({ buildDir, planner, base }) {
   const specBytes = await readFile(join(buildDir, "spec.md"));
   const spec = specBytes.toString("utf8");
@@ -230,7 +269,10 @@ export async function deriveVerification({ buildDir, planner, base }) {
   const retained = base?.checks && await readFrozenChecks(base.buildDir, base.checks);
   const prior = baseScenarios(base && { spec: base.spec.toString("utf8") }, retained);
   const plan = verificationPlanSchema.parse(await planner.plan({
-    spec, scenarios, ...(base && { base: { spec: base.spec.toString("utf8"), scenarios: prior, revisionId: base.revisionId } }),
+    spec, scenarios: scenarios.map(withBrowserObservations),
+    ...(base && { base: {
+      spec: base.spec.toString("utf8"), scenarios: prior.map(withBrowserObservations), revisionId: base.revisionId,
+    } }),
   }));
 
   if (plan.status !== "planned") {
@@ -247,6 +289,13 @@ export async function deriveVerification({ buildDir, planner, base }) {
   if (base && !plan.transitions?.length) throw new Error("Update verification requires a transition on data created by the base package.");
   if (!base && plan.transitions?.length) throw new Error("A new build cannot have base-package transitions.");
   const { cases, changes } = buildCases(plan, scenarios, prior);
+  const diagnostics = browserDiagnostics(cases, scenarios, prior, changes);
+  if (diagnostics.length) {
+    return {
+      status: "failed", diagnostics,
+      message: diagnostics.map(({ scenario, message }) => `${scenario}: ${message}`).join("\n"),
+    };
+  }
   const frozen = {
     version: 1,
     specDigest: digest(specBytes),

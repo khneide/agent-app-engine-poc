@@ -35,6 +35,26 @@ The service SHALL check the candidate package against the build's acceptance che
 - **THEN** the caller receives the failing check and its diagnostic
 - **AND** the failed candidate is ineligible for deployment
 
+### Requirement: Observe explicit browser outcomes in derived checks
+When deriving checks, the service SHALL require browser assertions for explicit rendered colors and tabular row outcomes it recognizes in a browser scenario. A check SHALL read computed colors from visible targets and compare exact row counts and order against the browser's data rows when requested. Unsupported observations SHALL produce an actionable diagnostic before the builder starts. Previously frozen checks SHALL remain executable.
+
+#### Scenario: Visible text alone leaves browser outcomes unchecked
+- **GIVEN** browser scenarios specify rendered RGB hex colors, associated values in ordered rows, and an empty listing
+- **WHEN** the proposed checks only assert that the names, values, or an empty-state message are visible
+- **THEN** verification planning reports the affected scenarios and the missing color and row assertions
+- **AND** the service starts no builder and publishes no revision
+
+#### Scenario: The correct values are visible with faulty rendering
+- **GIVEN** derived checks assert a visible name's computed color in its row and compare the ordered data rows
+- **WHEN** the candidate renders the wrong color, moves a value to another row, or reverses the rows
+- **THEN** verification records the browser observation and the unmet expectation
+- **AND** the failed candidate is ineligible for deployment
+
+#### Scenario: An empty browser listing contains zero data rows
+- **GIVEN** a browser scenario requires no data rows
+- **WHEN** the candidate renders an empty table or omits the table for the empty state as allowed by the check
+- **THEN** the stored observation records zero data rows
+
 ### Requirement: Deploy a tested revision independently
 The service SHALL deploy a passing revision's exact package with a data directory specific to the target app. A new app SHALL start without user records. Reapplying a revision to the same app SHALL preserve its records.
 
