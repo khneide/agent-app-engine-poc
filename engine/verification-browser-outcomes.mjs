@@ -15,6 +15,8 @@ const countWords = ["no", "one", "two", "three", "four", "five", "six", "seven",
 const rowCount = new RegExp(
   `\\b(${countWords.join("|")}|zero|\\d+)\\s+(?:(?!(?:in|on|per|for|of|by|each|are|is)\\b)[\\w-]+\\s+){0,2}rows?\\b`, "gi",
 );
+const freeColumns = /\b(?:additional|extra|other|unrelated) (?:visible )?(?:table )?columns?\s+(?:are (?:allowed|permitted|optional)|(?:may|can) (?:be (?:present|included|shown)|appear))\b|\b(?:may|can)\s+(?:also\s+)?(?:include|show|have|display)\s+(?:additional|extra|other|unrelated) (?:visible )?(?:table )?columns?\b/i;
+const namedHeaders = /\b(?:column(?: header)?s|headers) (?:named|labeled|labelled)\s+(`[^`\n]+`(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)`[^`\n]+`)*)/i;
 
 function checkColors(clauses, property) {
   const colors = [...new Set(clauses.flatMap(line => [...line.matchAll(literalColor)].map(match => rgbColor(match[0]))))];
@@ -36,6 +38,27 @@ function checkColors(clauses, property) {
 function countRows(word) {
   const index = countWords.indexOf(word);
   return word === "zero" ? 0 : index >= 0 ? index : Number(word);
+}
+
+export function scopedTableOutcome(scenario) {
+  const [, outcome] = scenario.body.split(/^\s*-\s+\*\*THEN\*\*\s+/im, 2);
+  if (!outcome || !/\b(?:rows?|table|columns?|listing)\b/i.test(outcome)) return;
+  const contract = [outcome, scenario.requirementText].join("\n");
+  if (!freeColumns.test(contract)) return;
+  const headers = namedHeaders.exec(contract)?.[1] ?? "";
+  const columns = [...headers.matchAll(/`([^`]+)`/g)].map(([, label]) => label);
+  return {
+    description: columns.length ? `use assert-table columns ${JSON.stringify(columns)} to select the specified headers`
+      : "use assert-table with cellComparison contains to check the required values within each ordered row",
+    covered(steps) {
+      const populated = steps.filter(step => step.action === "assert-table" && step.rows.some(row => row.length));
+      // An empty-listing scenario has no cell contents to scope.
+      if (!populated.length) return steps.some(step => step.action === "assert-table" && step.rows.length === 0)
+        && /\b(?:empty|zero|no)\b/i.test(outcome);
+      return populated.every(step => columns.length ? step.columns?.length === columns.length
+        && columns.every(column => step.columns.includes(column)) : step.cellComparison === "contains");
+    },
+  };
 }
 
 // Detect explicit, checkable browser outcomes. Interpretation of arbitrary

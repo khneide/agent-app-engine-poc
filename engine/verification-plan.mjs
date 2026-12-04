@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { browserOutcomes, hexColor } from "./verification-browser-outcomes.mjs";
+import { browserOutcomes, hexColor, scopedTableOutcome } from "./verification-browser-outcomes.mjs";
 import { mutationOutcomes, sameCollectionSource } from "./verification-mutation-outcomes.mjs";
+import { notFoundOutcome } from "./verification-not-found.mjs";
 import { sortClarification } from "./verification-sort-contract.mjs";
 
 const text = z.string().min(1).max(4000);
@@ -20,6 +21,10 @@ const step = z.discriminatedUnion("action", [
   action("call", {
     operation: text, effect: z.enum(["read", "write"]), arguments: z.record(z.string(), z.json()),
     endpoint: path.optional(), expectError: z.boolean().optional(), saveAs: text.optional(),
+    expectNotFound: z.strictObject({
+      argument: text, representation: z.enum(["either", "tool-error", "structured-result"]),
+      expected: z.json().optional(),
+    }).optional(),
     fromResults: z.array(z.strictObject({ argument: text, result: text, path: fieldPath })).max(20).optional(),
   }),
   action("open", { path }),
@@ -58,9 +63,17 @@ const step = z.discriminatedUnion("action", [
   }),
   action("assert-table", {
     name: text.optional(), comparison, rows: z.array(z.array(text)).max(1000),
+    columns: z.array(text).min(1).max(100).optional(),
+    cellComparison: z.literal("contains").optional(),
     allowMissing: z.boolean().optional(),
   }).refine(step => !step.allowMissing || (step.comparison === "equals" && step.rows.length === 0),
-    "An absent table can only represent an empty listing."),
+    "An absent table can only represent an empty listing.")
+    .refine(step => !step.columns || (new Set(step.columns).size === step.columns.length
+      && step.rows.every(row => row.length === step.columns.length)),
+    "Name each selected column once and give every expected row one value per selected column.")
+    .refine(step => !step.cellComparison || (!step.columns && step.comparison === "equals"
+      && step.rows.every(row => row.length > 0)),
+    "Cell subsets require ordered row equality, at least one expected cell per row, and no selected columns."),
   action("restart"),
 ]);
 const steps = z.array(step).min(1).max(100);
@@ -170,7 +183,8 @@ export async function readFrozenChecks(buildDir, identity) {
 }
 
 function coversOutcome(steps) {
-  return steps.some(({ action, expectError }) => action.startsWith("assert-") || (action === "call" && expectError));
+  return steps.some(({ action, expectError, expectNotFound }) =>
+    action.startsWith("assert-") || (action === "call" && (expectError || expectNotFound)));
 }
 
 class PlanRejection extends Error {
@@ -203,6 +217,16 @@ function validateSteps(steps, scenario, flow = { saved: new Map(), generation: 0
     }
     if (step.action === "call") {
       if (flow.confirming && step.effect !== "read") reject("only observe state while a browser confirmation is open.");
+      if (step.expectNotFound) {
+        const { argument, representation, expected } = step.expectNotFound;
+        if (step.expectError !== undefined) reject("choose expectNotFound or expectError for a call.");
+        if (!(Object.hasOwn(step.arguments, argument) || step.fromResults?.some(input => input.argument === argument))) {
+          reject(`expectNotFound must identify a supplied argument on ${step.operation}.`);
+        }
+        if (representation === "either" && expected !== undefined) {
+          reject("an exact not-found payload requires a representation.");
+        }
+      }
       for (const { result } of step.fromResults ?? []) {
         if (!flow.saved.has(result)) reject(`no earlier call or table snapshot saved result ${result}.`);
       }
@@ -414,7 +438,10 @@ function buildCases(plan, scenarios, prior, scope, base) {
     && !cases.some(item => sameScenario(item.scenario, scenario)));
   const missingCurrent = scenarios.filter(scenario => !cases.some(item => item.scenario.id === scenario.id
     && sameScenario(item.scenario, scenario)));
-  const outcomeIssues = outcomeDiagnostics(cases, scenarios, prior, changes);
+  const outcomeIssues = [
+    ...outcomeDiagnostics(cases, scenarios, prior, changes),
+    ...contractScopeDiagnostics(plan, scenarios, prior),
+  ];
   const diagnostics = [
     ...rejections.flatMap(error => error.diagnostics),
     ...missingBase.map(scenario => scenarioDiagnostic("missing-base-scenario-coverage", scenario,
@@ -447,6 +474,20 @@ function buildCases(plan, scenarios, prior, scope, base) {
 
 function priorDetails({ retainedChecks, currentScenario, missing, covered, ...scenario }) {
   return { retainedChecks, currentScenario, missing, covered, scenario };
+}
+
+function contractScopeDiagnostics(plan, scenarios, prior) {
+  // Validate the scope of newly drafted checks. Previously frozen checks are replayed as written.
+  const submitted = Object.groupBy([...plan.checks, ...(plan.baseChecks ?? []), ...(plan.transitions ?? [])],
+    item => item.scenario);
+  return [...scenarios, ...prior].filter(scenario => submitted[scenario.id]).flatMap(scenario => {
+    const steps = submitted[scenario.id].flatMap(item => item.steps ?? item.candidateSteps);
+    return [
+      ["missing-not-found-assertion", notFoundOutcome(scenario)],
+      ["overly-specific-table-assertion", scopedTableOutcome(scenario)],
+    ].filter(([, outcome]) => outcome && !outcome.covered(steps)).map(([code, outcome]) =>
+      scenarioDiagnostic(code, scenario, `${scenario.name}: ${outcome.description}.`));
+  });
 }
 
 function outcomeDiagnostics(cases, scenarios, prior, changes) {
@@ -510,9 +551,14 @@ function correctionDiagnostic(diagnostic, scenarios, prior) {
 }
 
 function plannerScenario({ requirementText, ...scenario }, missing = missingOutcomes({ ...scenario, requirementText }, [])) {
-  const observations = Object.groupBy(missing, outcome => outcome.key);
-  return { ...scenario, ...Object.fromEntries(Object.entries(observations).map(([key, items]) =>
-    [key, items.map(item => item.description)])) };
+  const contract = { ...scenario, requirementText };
+  const observations = Object.fromEntries(Object.entries(Object.groupBy(missing, outcome => outcome.key))
+    .map(([key, items]) => [key, items.map(item => item.description)]));
+  const scopedTable = scopedTableOutcome(contract);
+  if (scopedTable) (observations.browserObservations ??= []).push(scopedTable.description);
+  const notFound = notFoundOutcome(contract);
+  if (notFound) observations.mcpObservations = [notFound.description];
+  return { ...scenario, ...observations };
 }
 
 function priorOperations(prior) {

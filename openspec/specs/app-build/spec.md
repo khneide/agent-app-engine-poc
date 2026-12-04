@@ -189,6 +189,43 @@ When deriving checks, the service SHALL require browser assertions for explicit 
 - **WHEN** the candidate renders an empty table or omits the table for the empty state as allowed by the check
 - **THEN** the stored observation records zero data rows
 
+#### Scenario: A listing may show additional columns
+- **GIVEN** a browser scenario specifies values that appear together in a fixed number and order of rows and permits additional columns
+- **WHEN** the service derives and exercises the check
+- **THEN** it compares specified values by their declared column headers or within each row when the spec leaves headers and positions open
+- **AND** extra cells remain allowed while missing, extra, reordered, or incorrectly associated rows fail
+- **AND** a missing or ambiguous selected header produces a diagnostic
+
+#### Scenario: Verify a specified complete row
+- **GIVEN** the client commits to the complete visible row contents or the check was frozen as a whole-row comparison
+- **WHEN** the rendered row includes an extra cell
+- **THEN** the complete row comparison fails
+
+### Requirement: Observe unknown-identifier results in derived MCP checks
+For recognized unknown-identifier scenarios, the service SHALL check not-found on the relevant MCP call. It SHALL require the declared representation and payload when supplied and accept recognized structured results or meaningful tool errors when the wire form is open. Successful MCP write responses SHALL still require receipts. Earlier frozen checks SHALL replay as written.
+
+#### Scenario: A draft only expects a generic error for an unknown identifier
+- **GIVEN** a scenario requires the MCP response to report not-found for an unknown identifier
+- **WHEN** the initial draft expects a tool error without checking the reason
+- **THEN** the correction identifies the affected scenario and requests a not-found assertion on the relevant call
+- **AND** verification freezes the corrected checks only after validation
+
+#### Scenario: The submitted spec leaves the wire representation open
+- **GIVEN** a check calls an MCP operation for an unknown identifier
+- **WHEN** the app returns a documented structured negative acknowledgement for that identifier or a tool error reporting a missing record
+- **THEN** the check passes if the response meets any required write receipt checks
+- **AND** an unrelated tool error, a response identifying a different record, or a transport or protocol failure fails
+
+#### Scenario: The unknown identifier leaves existing records intact
+- **GIVEN** an unknown-identifier scenario requires existing records to remain unchanged after the attempted removal
+- **WHEN** a draft checks the not-found result without comparing the collection
+- **THEN** planning requests before and after observations to verify that the attempted removal preserves the existing records
+
+#### Scenario: The submitted spec declares how not-found is represented
+- **GIVEN** the submitted spec supplies an exact error representation or structured result for an unknown identifier
+- **WHEN** the app uses the other representation or changes the specified payload
+- **THEN** verification reports the mismatch and fails the check
+
 ### Requirement: Observe collection changes in derived checks
 The service SHALL verify recognized exact collection counts and compare observed records before and after a recognized removal. When a stable ID selects a record, checks SHALL compare the removed ID and the retained records. Required browser confirmation SHALL exercise activation, dismissal, and acceptance. Earlier frozen checks SHALL remain executable, and new revisions SHALL supplement missing observations.
 

@@ -178,9 +178,11 @@ export function mutationOutcomes(scenario) {
   const scenarioAction = `${scenario.name}\n${when}`;
   const list = listedOperation(outcome);
   const required = [];
-  const removing = deletion.test(scenarioAction);
   const noRemoval = unchanged.test(outcome);
-  const confirms = removing && browser.test(scenarioAction) && confirmation.test(`${scenarioAction}\n${contract}`);
+  const missingTarget = /\bnot[-_ ]found\b/i.test(outcome);
+  const removing = deletion.test(scenarioAction) && (noRemoval || !missingTarget);
+  const confirms = removing && !missingTarget && browser.test(scenarioAction)
+    && confirmation.test(`${scenarioAction}\n${contract}`);
   const mcp = /\b(?:mcp|agent|tool)\b/i.test(scenarioAction) || Boolean(list)
     || /\b(?:returns?|array)\b/i.test(outcome) && /\bMCP\b/i.test(contract);
   const ordered = /\b(?:order|ordered|sort|sorted)\b/i.test(outcome);

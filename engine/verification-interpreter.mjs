@@ -7,6 +7,7 @@ import { appOriginURL, appWriteReceipt, connectAppMcp } from "./app-mcp.mjs";
 import { launchPackage } from "./runtime.mjs";
 import { beginConfirmation, respondConfirmation } from "./verification-confirmation.mjs";
 import { rgbColor } from "./verification-browser-outcomes.mjs";
+import { observeNotFound } from "./verification-not-found.mjs";
 
 const timeout = 5000;
 const resultPreviewLimit = 240;
@@ -43,10 +44,10 @@ function contains(observed, expected) {
   return false;
 }
 
-function assertObservation(entry, expected, observed, comparison = "equals") {
-  const matches = comparison === "equals" ? isDeepStrictEqual(observed, expected) : contains(observed, expected);
+function assertObservation(entry, expected, observed, comparison = "equals",
+  matches = comparison === "equals" ? isDeepStrictEqual : contains) {
   Object.assign(entry, { expected, observed: observed ?? (observed === null ? null : { missing: true }), comparison });
-  if (!matches) throw observationError(expected, entry.observed);
+  if (!matches(observed, expected)) throw observationError(expected, entry.observed);
 }
 
 function resultContainer(value, path) {
@@ -214,11 +215,46 @@ function visibleTable(page, name) {
   return page.getByRole("table", { name, exact: true }).filter({ visible: true });
 }
 
-async function tableRows(page, table, allowMissing) {
+async function positionedCells(cells) {
+  return cells.evaluateAll(elements => elements.map(cell => {
+    const ariaIndex = cell.getAttribute("aria-colindex");
+    const index = ariaIndex !== null ? Number(ariaIndex) - 1 : cell.cellIndex
+      ?? Array.from(cell.parentElement.children).filter(sibling =>
+        /^(?:cell|rowheader|columnheader|gridcell)$/.test(sibling.getAttribute("role"))).indexOf(cell);
+    return { index, text: cell.innerText.trim() };
+  }));
+}
+
+async function namedTableRows(table, rows, columns) {
+  const headers = await Promise.all(columns.map(name => positionedCells(
+    table.getByRole("columnheader", { name, exact: true }).filter({ visible: true }),
+  )));
+  const missingColumns = columns.filter((_, index) => headers[index].length === 0);
+  const ambiguousColumns = columns.filter((_, index) => headers[index].length > 1);
+  if (missingColumns.length || ambiguousColumns.length) return { missingColumns, ambiguousColumns };
+  const positions = headers.map(([cell]) => cell.index);
+  const hasSpans = await table.locator("[colspan], [rowspan], [aria-colspan], [aria-rowspan]")
+    .evaluateAll(elements => elements.some(element => ["colspan", "rowspan", "aria-colspan", "aria-rowspan"]
+      .some(attribute => element.hasAttribute(attribute) && Number(element.getAttribute(attribute)) !== 1)));
+  if (hasSpans || positions.some(index => !Number.isSafeInteger(index) || index < 0)
+      || new Set(positions).size !== positions.length) {
+    return { ambiguousColumnLayout: columns };
+  }
+  return Promise.all(rows.map(async row => {
+    const cells = await positionedCells(dataCells(row));
+    return positions.map(index => {
+      const matches = cells.filter(cell => cell.index === index);
+      return matches.length === 1 ? matches[0].text : { matchingCells: matches.length };
+    });
+  }));
+}
+
+async function tableRows(page, table, { allowMissing, columns }) {
   const matches = await table.count();
   if (matches === 0) return allowMissing ? [] : { missing: true };
   if (matches !== 1) return { matchingTables: matches };
   const rows = await dataRows(page, table).all();
+  if (columns) return namedTableRows(table, rows, columns);
   return Promise.all(rows.map(async row => (await dataCells(row).allInnerTexts()).map(text => text.trim())));
 }
 
@@ -234,7 +270,7 @@ async function snapshotTable(browser, origin, step, entry) {
   try {
     async function readRows() {
       if (step.path) await navigate(page, origin, step.path);
-      return tableRows(page, visibleTable(page, step.name), step.allowMissing);
+      return tableRows(page, visibleTable(page, step.name), step);
     }
     const rows = step.expectedCount === undefined ? await readRows() : await pollAssertion(readRows,
       observed => Array.isArray(observed) && observed.length === step.expectedCount);
@@ -244,6 +280,11 @@ async function snapshotTable(browser, origin, step, entry) {
   } finally {
     if (step.path) await page.close();
   }
+}
+
+function rowSubsets(observed, expected) {
+  return Array.isArray(observed) && observed.length === expected.length
+    && expected.every((cells, index) => contains(observed[index], cells));
 }
 
 async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, env, getBrowser }) {
@@ -303,11 +344,19 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
     }
     const requestId = step.effect === "write" ? randomUUID() : undefined;
     const response = await connection.call(step.operation, args, requestId);
+    if (step.expectNotFound) {
+      const { expected, observed, matched } = observeNotFound(step.expectNotFound, args, response, operation);
+      Object.assign(entry, { expected, observed });
+      if (!matched) throw observationError(expected, observed);
+      entry.notFound = observed;
+    }
     const expected = step.expectError ? "tool error" : "successful tool result";
     const observed = response.isError ? "tool error" : "successful tool result";
-    if (expected !== observed) throw observationError(expected, { outcome: observed, content: response.content });
+    if (!step.expectNotFound && expected !== observed) {
+      throw observationError(expected, { outcome: observed, content: response.content });
+    }
     lastResult = { operation: step.operation, callStep: result.steps.length, value: response.structuredContent ?? response.content };
-    if (entry.phase === "candidate" && requestId && !step.expectError) {
+    if (entry.phase === "candidate" && requestId && !response.isError) {
       if (appWriteReceipt(response, requestId).replayed) throw observationError("an applied write", "a replay");
       const replay = await connection.call(step.operation, args, requestId);
       if (replay.isError) throw observationError("a successful write replay", replay.content);
@@ -407,9 +456,11 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
       }
       case "assert-table": {
         const locator = visibleTable(page, step.name);
-        const matches = step.comparison === "equals" ? isDeepStrictEqual : contains;
-        const observed = await pollAssertion(() => tableRows(page, locator, step.allowMissing), rows => matches(rows, step.rows));
-        assertObservation(entry, step.rows, observed, step.comparison);
+        const matches = step.cellComparison ? rowSubsets : step.comparison === "equals" ? isDeepStrictEqual : contains;
+        const observed = await pollAssertion(() => tableRows(page, locator, step), rows => matches(rows, step.rows));
+        if (step.columns) entry.columns = step.columns;
+        if (step.cellComparison) entry.cellComparison = step.cellComparison;
+        assertObservation(entry, step.rows, observed, step.comparison, matches);
         break;
       }
       default:
