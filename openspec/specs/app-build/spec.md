@@ -42,6 +42,13 @@ The service SHALL check the candidate package against the build's acceptance che
 - **AND** the diagnostic includes the returned array's length and a bounded preview for the repair
 - **AND** the repaired candidate runs the same frozen check using fresh disposable data
 
+#### Scenario: Inspect a failed build with large retained observations
+- **GIVEN** multiple attempts produced large verification results for a build whose repair budget is exhausted
+- **WHEN** a caller requests the MCP summary for that build
+- **THEN** the service reports the build ID, failed stage, number of recorded attempts, total failed checks, and a bounded sample of failure diagnostics
+- **AND** a sampled failed assertion includes its scenario, failing action, and bounded expected and observed values, with the source operation and array length when recorded
+- **AND** a full inspection can still retrieve the complete build record with all attempts and observations
+
 ### Requirement: Correct rejected acceptance plans before generation
 When deriving acceptance checks, the service SHALL allow one corrective retry of a draft rejected by the engine's plan validation within the original build and planning deadline. It SHALL retain rejected drafts and diagnostics as private build evidence. Only a validated plan SHALL be frozen and used for verification. A valid request for clarification or report of an unsupported scenario SHALL remain terminal.
 

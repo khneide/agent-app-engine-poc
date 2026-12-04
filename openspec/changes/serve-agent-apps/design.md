@@ -15,7 +15,7 @@ Run a local service on the generation engine's supported macOS host. Give it a p
 | MCP tool | Inputs | Result |
 | --- | --- | --- |
 | `submit_build` | `spec` as OpenSpec Markdown, optional `baseRevisionId` for updates and `requestId` for replay | Validation issues, or a durable `buildId` and status |
-| `get_build` | `buildId`, optional `includeSpec` | Status and stage, clarification question, failure with scenario diagnostics, or passing `revisionId` and check results. For updates include the parent, interface changes, and migration summary. Return the exact accepted spec when requested. |
+| `get_build` | `buildId`, optional `view` and `includeSpec` | Use `summary` for status and stage, clarification, bounded failure diagnostics, or the passing revision and check counts. Use `full` (the default) for the complete build record. For updates include the parent, interface changes, and migration summary when available. Return the exact accepted spec when requested in either view. |
 | `deploy_app` | `appId`, `revisionId`, optional display `name` at creation, `expectedBase` for replacement | App ID, live revision, readiness, and local URL for a declared browser UI, or a deployment diagnostic |
 | `list_apps` | None | Persisted app IDs, display names, live revisions, and availability |
 | `describe_app` | `appId` | App details, live revision and its `buildId`, declared surfaces, and the schemas and effects of available MCP operations |

@@ -46,10 +46,11 @@ function registerBuildTools(server, builds) {
   }, appServiceTool(builds.submit));
 
   server.registerTool("get_build", {
-    description: "Inspect a pending or finished build. Set includeSpec to retrieve the exact accepted spec, for example before preparing a revision. A clarification or failed result has no deployable revision.",
+    description: "Inspect a pending or finished build. Use view summary for polling and actionable diagnostics. Use view full for the complete stored build record, including attempt history and runner output. Set includeSpec to retrieve the exact accepted spec with either view.",
     inputSchema: z.strictObject({
       buildId: z.string().min(1).describe("Build ID from submit_build or app discovery"),
       includeSpec: z.boolean().optional().describe("Include the exact accepted OpenSpec Markdown"),
+      view: z.enum(["summary", "full"]).optional().describe("Summary for progress and failure excerpts, or full for the complete build record (default)"),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, appServiceTool(builds.get));

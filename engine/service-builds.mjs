@@ -29,6 +29,75 @@ function pending(record) {
   return record.status === "accepted" || record.status === "generating";
 }
 
+const summarySampleLimit = 3;
+const summaryPreviewLimit = 320;
+
+function preview(value) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  if (text === undefined || text.length <= summaryPreviewLimit) return value;
+  const excerpt = `${text.slice(0, summaryPreviewLimit - 1).toWellFormed()}…`;
+  return typeof value === "string" ? excerpt : { preview: excerpt };
+}
+
+function summarizeFailure({ check, scenarioId, scenario, failedPhase, phase, steps, message }) {
+  const failure = {
+    check, scenarioId: preview(scenarioId), scenario: preview(scenario), phase: preview(failedPhase ?? phase),
+  };
+  const step = steps?.find(item => item.status === "failed");
+  if (!step) return { ...failure, message: preview(message) };
+
+  const { action, target, comparison, expected, observed, source } = step;
+  const container = source?.container;
+  return {
+    ...failure,
+    step: {
+      action: preview(action), target: preview(target), comparison: preview(comparison),
+      expected: preview(expected), observed: preview(observed),
+      ...(source && { source: {
+        operation: preview(source.operation), callStep: source.callStep,
+        ...(container && { container: {
+          path: preview(container.path), arrayLength: container.arrayLength, preview: preview(container.preview),
+        } }),
+      } }),
+    },
+  };
+}
+
+function summarizeVerification({ exitCode, signal, checkDigest, scenarios, message, stderr, stdout }) {
+  const verification = { exitCode, signal, checkDigest };
+  if (scenarios?.length) {
+    const failures = scenarios.filter(item => item.status === "failed");
+    return {
+      ...verification, scenarioCount: scenarios.length, failedScenarioCount: failures.length,
+      ...(failures.length > 0 && { failures: failures.slice(0, summarySampleLimit).map(summarizeFailure) }),
+    };
+  }
+  // Prepared packages and older builds may have only runner output.
+  const runnerMessage = exitCode === 0 ? undefined : (message || stderr?.trim() || stdout?.trim());
+  return { ...verification, message: preview(runnerMessage) };
+}
+
+function summarizeBuild(record) {
+  const {
+    buildId, status, stage, revisionId, baseRevisionId, interfaceChanges, migration,
+    question, scenario, message, diagnostics, attempts,
+  } = record;
+  const latest = status === "failed" ? attempts?.at(-1) : undefined;
+  const verification = record.verification ?? latest?.verification;
+  return {
+    buildId, status, stage, revisionId, baseRevisionId, attemptCount: attempts?.length,
+    interfaceChanges: preview(interfaceChanges), migration: preview(migration),
+    question: preview(question), scenario: preview(scenario), message: preview(message ?? latest?.message),
+    ...(diagnostics?.length && {
+      diagnosticCount: diagnostics.length,
+      diagnostics: diagnostics.slice(0, summarySampleLimit).map(({ code, scenario, scenarioId, message }) => ({
+        code: preview(code), scenario: preview(scenario), scenarioId: preview(scenarioId), message: preview(message),
+      })),
+    }),
+    ...(!pending(record) && verification && { verification: summarizeVerification(verification) }),
+  };
+}
+
 export function createBuildService({ stateDir, maxRepairs = defaultMaxRepairs, builder, verificationPlanner }) {
   validateRepairLimit(maxRepairs);
   const submissions = new Set();
@@ -111,11 +180,12 @@ export function createBuildService({ stateDir, maxRepairs = defaultMaxRepairs, b
       }
     },
 
-    async get({ buildId, includeSpec }) {
+    async get({ buildId, includeSpec, view }) {
       const record = await inspectBuild({ stateDir, buildId });
-      if (!includeSpec) return record;
+      const result = view === "summary" ? summarizeBuild(record) : record;
+      if (!includeSpec) return result;
       const spec = await inspectBuild({ stateDir, buildId, spec: true });
-      return { ...record, spec: spec.toString("utf8") };
+      return { ...result, spec: spec.toString("utf8") };
     },
 
     async drain() {

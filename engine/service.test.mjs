@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { addWorkoutBreakdown, writeWorkoutSource } from "../acceptance/workout-tracker/generation-fixture.mjs";
-import { buildDirectory, recordSubmission } from "./build.mjs";
+import { buildDirectory, recordSubmission, writeBuildRecord } from "./build.mjs";
 import { startAppService } from "./service.mjs";
 import { readFrozenChecks } from "./verification-plan.mjs";
 
@@ -71,10 +71,10 @@ async function call(client, name, args) {
   return result.structuredContent;
 }
 
-async function untilBuild(client, buildId, match, includeSpec = false) {
+async function untilBuild(client, buildId, match, options = {}) {
   const deadline = Date.now() + 15_000;
   do {
-    const result = await call(client, "get_build", { buildId, includeSpec });
+    const result = await call(client, "get_build", { buildId, ...options });
     if (match(result)) return result;
     if (!["accepted", "generating"].includes(result.status)) assert.fail(JSON.stringify(result));
     await delay(30);
@@ -166,17 +166,23 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   assert.equal(accepted.buildId, duplicate.buildId);
   assert.ok([accepted.status, duplicate.status].includes("accepted"));
   await first.close();
-  const pending = await untilBuild(second, accepted.buildId, result => result.stage === "verification-planning", true);
-  assert.equal(pending.spec, submitted);
-  assert.ok(!pending.revisionId);
+  const pending = await untilBuild(second, accepted.buildId, result => result.stage === "verification-planning",
+    { view: "summary", includeSpec: true });
+  assert.deepEqual(pending, {
+    buildId: accepted.buildId, status: "generating", stage: "verification-planning", spec: submitted,
+  });
   assert.equal((await call(second, "submit_build", { ...request, spec: revisedSpec })).status, "conflict");
   assert.equal(plans, 1);
   proceed();
-  const published = await untilBuild(second, accepted.buildId, complete, true);
+  const published = await untilBuild(second, accepted.buildId, complete, { includeSpec: true });
   assert.equal(published.status, "passed", published.message);
   assert.equal(published.spec, submitted);
   assert.equal(published.checks.digest, published.verification.checkDigest);
   assert.equal(published.verification.scenarios[0].status, "passed");
+  assert.deepEqual(await call(second, "get_build", { buildId: accepted.buildId, view: "summary" }), {
+    buildId: accepted.buildId, status: "passed", stage: "verification", revisionId: published.revisionId, attemptCount: 1,
+    verification: { exitCode: 0, signal: null, checkDigest: published.checks.digest, scenarioCount: 1, failedScenarioCount: 0 },
+  });
   await second.close();
   await service.close();
 
@@ -217,7 +223,7 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   await assert.rejects(access(join(buildDir, "workspace")), { code: "ENOENT" });
   await assert.rejects(access(join(buildDir, "checks.json")), { code: "ENOENT" });
   correct();
-  const revised = await untilBuild(client, update.buildId, complete, true);
+  const revised = await untilBuild(client, update.buildId, complete, { includeSpec: true });
   assert.equal(revised.status, "passed", revised.message ?? revised.verification?.stderr);
   assert.equal(revised.revisionId, `rev-${update.buildId}`);
   assert.equal(revised.baseRevisionId, published.revisionId);
@@ -231,7 +237,109 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   assert.deepEqual(frozen.cases.map(({ scenario }) => scenario.id), ["S1", "B1", "S2"]);
   assert.deepEqual(frozen.cases[1].steps, freshCheck.steps);
   assert.equal(revised.verification.scenarios.find(scenario => scenario.phase === "transition").status, "passed");
+  const revisionSummary = await call(client, "get_build", { buildId: update.buildId, view: "summary", includeSpec: true });
+  assert.equal(revisionSummary.revisionId, revised.revisionId);
+  assert.equal(revisionSummary.baseRevisionId, published.revisionId);
+  assert.equal(revisionSummary.spec, revisedSpec);
+  assert.equal(revisionSummary.interfaceChanges, revised.interfaceChanges);
+  assert.equal(revisionSummary.migration, revised.migration);
+  assert.equal(revisionSummary.verification.scenarioCount, 3);
   assert.equal(plans, 3);
+});
+
+test("MCP polling bounds failed observations while full inspection returns the stored evidence", async t => {
+  const { stateDir } = await fixture(t);
+  const acceptedSpec = spec.replaceAll("\n", "\r\n");
+  const { buildId } = await recordSubmission({ stateDir, specBytes: Buffer.from(acceptedSpec) });
+  const buildDir = buildDirectory(stateDir, buildId);
+  const service = await startAppService({ stateDir, port: 0 });
+  t.after(() => service.close());
+  const client = await connect(t, service.url);
+  const polling = { buildId, view: "summary" };
+  assert.deepEqual(await call(client, "get_build", polling), { buildId, status: "accepted" });
+
+  const source = {
+    operation: "listSwatches", callStep: 3,
+    container: { path: ["items"], arrayLength: 1, preview: "[{ inkName: 'Diamant Grey', colorFamily: 'grey' }]" },
+  };
+  const step = {
+    action: "assert-result", target: ["items", 1], comparison: "contains",
+    expected: { inkName: "Diamant Grey", colorFamily: "grey" }, observed: { missing: true }, source,
+  };
+  const failure = {
+    check: 2, scenarioId: "S2", scenario: "Two adds of the same ink name create two records",
+    phase: "transition", failedPhase: "candidate", status: "failed",
+    message: "The second item was missing.",
+    steps: [{ status: "passed", action: "call", target: "listSwatches" }, { ...step, status: "failed" }],
+  };
+  const large = "large observation ".repeat(4000);
+  const largeFailure = {
+    ...failure, check: 3, scenarioId: "S3",
+    steps: [{
+      ...step, status: "failed", expected: large, observed: [large],
+      source: { ...source, container: { ...source.container, preview: large } },
+    }],
+  };
+  const setupFailure = {
+    ...failure, check: 4, scenarioId: "S4", failedPhase: "base",
+    message: "The base package could not start.", steps: [],
+  };
+  const verification = {
+    exitCode: 1, signal: null, stdout: large, stderr: large,
+    scenarios: [{ status: "passed" }, failure, largeFailure, setupFailure, { ...failure, check: 5, scenarioId: "S5" }],
+  };
+  const attempts = Array.from({ length: 4 }, (_, index) => ({ number: index + 1, status: "failed", verification }));
+  const common = { buildId, attempts };
+  await writeBuildRecord(buildDir, { ...common, status: "generating", stage: "repair" });
+  assert.deepEqual(await call(client, "get_build", polling), { buildId, status: "generating", stage: "repair", attemptCount: 4 });
+  const record = { ...common, status: "failed", stage: "verification", verification };
+  await writeBuildRecord(buildDir, record);
+
+  const response = await client.callTool({ name: "get_build", arguments: polling });
+  const { structuredContent: summary } = response;
+  assert.deepEqual(JSON.parse(response.content[0].text), summary);
+  assert.ok(response.content[0].text.length < 3500);
+  assert.equal(summary.buildId, buildId);
+  assert.equal(summary.stage, "verification");
+  assert.equal(summary.status, "failed");
+  assert.equal(summary.revisionId, undefined);
+  assert.equal(summary.attemptCount, 4);
+  assert.equal(summary.attempts, undefined);
+  assert.equal(summary.verification.scenarioCount, 5);
+  assert.equal(summary.verification.failedScenarioCount, 4);
+  assert.equal(summary.verification.stdout, undefined);
+  assert.equal(summary.verification.stderr, undefined);
+  const [first, second, third] = summary.verification.failures;
+  assert.equal(summary.verification.failures.length, 3);
+  assert.deepEqual(first, {
+    check: 2, scenarioId: "S2", scenario: failure.scenario, phase: "candidate", step,
+  });
+  for (const excerpt of [second.step.expected, second.step.observed.preview, second.step.source.container.preview]) {
+    assert.ok(excerpt.length <= 320);
+    assert.match(excerpt, /…$/);
+  }
+  assert.equal(third.phase, "base");
+  assert.equal(third.message, setupFailure.message);
+  assert.deepEqual(await call(client, "get_build", { buildId, view: "full", includeSpec: true }), { ...record, spec: acceptedSpec });
+  assert.deepEqual(await call(client, "get_build", { buildId }), record);
+  assert.equal(JSON.parse(await readFile(join(buildDir, "build.json"))).verification.stderr, large);
+
+  // Older builds can have runner logs instead of per-scenario observations.
+  const legacy = { buildId, status: "failed", verification: { exitCode: 1, signal: null, stdout: large, stderr: "FAIL: expected 2 sets" } };
+  await writeBuildRecord(buildDir, legacy);
+  assert.deepEqual(await call(client, "get_build", polling), {
+    buildId, status: "failed", verification: { exitCode: 1, signal: null, message: "FAIL: expected 2 sets" },
+  });
+
+  const diagnostics = Array.from({ length: 5 }, (_, index) => ({
+    code: "missing-scenario-coverage", scenarioId: `S${index + 1}`, message: large,
+  }));
+  await writeBuildRecord(buildDir, { buildId, status: "failed", stage: "verification-planning", diagnostics });
+  const planningFailure = await call(client, "get_build", polling);
+  assert.equal(planningFailure.diagnosticCount, diagnostics.length);
+  assert.deepEqual(planningFailure.diagnostics.map(issue => issue.scenarioId), ["S1", "S2", "S3"]);
+  assert.equal(planningFailure.diagnostics[0].code, "missing-scenario-coverage");
+  assert.ok(planningFailure.diagnostics.every(issue => issue.message.length <= 320));
 });
 
 test("invalid and ambiguous specs receive actionable outcomes before builder work", async t => {
@@ -240,10 +348,13 @@ test("invalid and ambiguous specs receive actionable outcomes before builder wor
   let started = 0;
   const question = "Which counts should the running total include?";
   const corrected = spec.replace("The app SHALL expose", "Count working sets only. The app SHALL expose");
+  const unsupported = spec.replace("the browser shows", "a screen reader announces");
+  const unsupportedReason = "The browser interpreter cannot capture screen reader output.";
   const service = await startAppService({
     stateDir, port: 0,
     verificationPlanner: { plan({ spec }) {
       plans += 1;
+      if (spec === unsupported) return { status: "unsupported", scenario: "S1", reason: unsupportedReason };
       return spec === corrected
         ? { status: "planned", checks: [freshCheck] }
         : { status: "needs-clarification", scenario: "S1", question };
@@ -263,22 +374,31 @@ test("invalid and ambiguous specs receive actionable outcomes before builder wor
   await assert.rejects(readdir(join(stateDir, "builds")), { code: "ENOENT" });
 
   const original = await call(client, "submit_build", { spec, requestId: "initial" });
-  const ambiguous = await untilBuild(client, original.buildId, complete, true);
-  assert.equal(ambiguous.status, "needs-clarification");
-  assert.equal(ambiguous.stage, "verification-planning");
-  assert.equal(ambiguous.question, question);
-  assert.equal(ambiguous.scenario, "A new week has no entries");
-  assert.equal(ambiguous.spec, spec);
-  assert.equal(ambiguous.revisionId, undefined);
+  const options = { view: "summary", includeSpec: true };
+  const ambiguous = await untilBuild(client, original.buildId, complete, options);
+  assert.deepEqual(ambiguous, {
+    buildId: original.buildId, status: "needs-clarification", stage: "verification-planning",
+    question, scenario: "A new week has no entries", spec,
+  });
   assert.equal(started, 0);
   assert.equal((await call(client, "submit_build", { spec: corrected, requestId: "initial" })).status, "conflict");
   const resubmission = await call(client, "submit_build", { spec: corrected });
   assert.notEqual(resubmission.buildId, original.buildId);
-  const result = await untilBuild(client, resubmission.buildId, complete, true);
+  const result = await untilBuild(client, resubmission.buildId, complete, options);
   assert.equal(result.stage, "planning");
   assert.equal(result.spec, corrected);
   assert.equal(started, 1);
-  assert.deepEqual(await call(client, "get_build", { buildId: original.buildId, includeSpec: true }), ambiguous);
+  assert.deepEqual(await call(client, "get_build", { buildId: original.buildId, ...options }), ambiguous);
+
+  const { buildId } = await call(client, "submit_build", { spec: unsupported });
+  const failed = await untilBuild(client, buildId, complete, { view: "summary" });
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.stage, "verification-planning");
+  assert.equal(failed.diagnosticCount, 1);
+  assert.deepEqual(failed.diagnostics, [{
+    code: "unsupported-scenario", scenario: "A new week has no entries", message: unsupportedReason,
+  }]);
+  assert.equal(started, 1);
 });
 
 test("a restarted CLI service records interruption without changing a CLI build or a live service build", async t => {
@@ -320,7 +440,9 @@ test("a restarted CLI service records interruption without changing a CLI build 
   assert.equal((await call(client, "get_build", { buildId: cliBuild.buildId })).status, "accepted");
 
   const { tools } = await client.listTools();
-  assert.equal(tools.find(tool => tool.name === "get_build").annotations.readOnlyHint, true);
+  const getBuild = tools.find(tool => tool.name === "get_build");
+  assert.equal(getBuild.annotations.readOnlyHint, true);
+  assert.deepEqual(getBuild.inputSchema.properties.view.enum, ["summary", "full"]);
   assert.equal(tools.find(tool => tool.name === "submit_build").annotations.readOnlyHint, false);
   for (const headers of [{ Host: "example.invalid" }, { Origin: "https://example.invalid" }]) {
     const status = await new Promise((resolve, reject) => {

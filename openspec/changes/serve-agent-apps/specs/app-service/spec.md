@@ -8,6 +8,13 @@ The service SHALL expose `submit_build`, `get_build`, `deploy_app`, `list_apps`,
 - **THEN** generation continues and a later connection can inspect the same build and terminal outcome
 - **AND** retrying the same submission with the same request ID returns the original build ID, while reusing that ID for different input returns a conflict
 
+#### Scenario: Poll with a summary and retrieve full evidence on demand
+- **GIVEN** an MCP client has a retained build ID
+- **WHEN** the client requests `view: "summary"` from `get_build`
+- **THEN** the service returns the build status and available stage and revision identifiers, with a clarification excerpt or bounded diagnostics and failure counts when applicable
+- **AND** `view: "full"` or an omitted view returns the complete stored build record
+- **AND** `includeSpec: true` returns the exact accepted spec in either view
+
 #### Scenario: Invalid input is rejected before work is queued
 - **WHEN** the client submits a document that fails strict OpenSpec validation
 - **THEN** the service returns the validator diagnostics without assigning a build ID or queuing model work
