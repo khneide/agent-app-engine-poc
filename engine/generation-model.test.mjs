@@ -335,6 +335,8 @@ test("the Mastra repair request bounds and groups derived evidence while keeping
   const baseCall = { status: "passed", phase: "base", action: "call", target: "seedSwatch" };
   const open = { status: "failed", phase: "candidate", action: "open", target: "/",
     expected: "successful app navigation to /", observed: "HTTP 400" };
+  const opened = { status: "passed", phase: "candidate", action: "open", target: "/" };
+  const filled = ["Ink name", "Color family"].map(target => ({ status: "passed", phase: "candidate", action: "fill", target }));
   const click = { status: "failed", phase: "candidate", action: "click", target: "Add Swatch", expected: "successful click" };
   const outcome = { status: "failed", phase: "candidate", action: "assert-result", target: [1, "name"],
     comparison: "equals", expected: "Blue Ink", observed: { missing: true }, source: {
@@ -346,25 +348,36 @@ test("the Mastra repair request bounds and groups derived evidence while keeping
   });
   const openMessage = 'Expected "successful app navigation to /", observed "HTTP 400".';
   const clickTimeout = port => `locator.click: Timeout 5000ms exceeded.\nCall log:\n`
-    + `waiting for getByRole('button', { name: 'Add Swatch' }) at http://127.0.0.1:${port}`;
-  const failedClick = (scenarioId, port, target = click.target) => {
+    + `waiting for getByRole('button', { name: 'Add Swatch', exact: true }) at http://127.0.0.1:${port}`;
+  const failedClick = (scenarioId, scenario, port, prior, target = click.target) => {
     const observed = clickTimeout(port);
-    return failedCheck(scenarioId, { ...click, target, observed }, observed);
+    return { ...failedCheck(scenarioId, { ...click, target, observed }, observed, prior), scenario };
   };
+  const formScenarios = [
+    failedClick("S9", "Adding from the form shows the row in the ink color", 50001, [opened, ...filled]),
+    {
+      ...failedCheck("S10", { ...click, observed: `\x1b[2m${clickTimeout(50002)}\x1b[22m\n` }, clickTimeout(50002),
+        [receipt, opened, ...filled]),
+      scenario: "Submitting the form twice with the same name creates two records",
+    },
+    failedClick("S11", "An empty form submission is rejected", 50003, [opened]),
+  ];
+  const additionalClickFailures = Array.from({ length: 25 }, (_, index) =>
+    failedClick(`S${index + 14}`, "A long scenario name ".repeat(100), 50001, [opened, ...filled]));
   const scenarios = [
     { status: "passed", scenarioId: "S1", steps: [receipt] },
     failedCheck("S2", open, openMessage, [receipt]),
     failedCheck("B3", open, openMessage, [baseCall, receipt]),
     failedCheck("S4", { ...open, phase: "base" }, openMessage),
-    failedClick("S5", 50001),
-    failedCheck("S6", { ...click, observed: `\x1b[2m${clickTimeout(50002)}\x1b[22m\n` }, clickTimeout(50002)),
-    failedClick("S7", 50001, "Save Swatch"),
+    ...formScenarios,
+    ...additionalClickFailures,
+    failedClick("S7", "A different control is unavailable", 50001, [opened], "Save Swatch"),
     failedCheck("S8", outcome, 'Expected "Blue Ink", observed {"missing":true}.', [receipt, receipt, {
       status: "passed", phase: "candidate", action: "call", target: "listSwatches",
     }]),
-    { status: "failed", scenarioId: "S9", failedPhase: "base", steps: [],
+    { status: "failed", scenarioId: "S12", failedPhase: "base", steps: [],
       message: "launcher expected /healthz\n" + "worker output ".repeat(3000) + "\nPocketBase migration failed" },
-    failedCheck("S10", { ...open, observed: "HTTP 500" }, "A different navigation failure."),
+    failedCheck("S13", { ...open, observed: "HTTP 500" }, "A different navigation failure."),
   ];
   const failure = { attempt: 1, verification: {
     scenarios, exitCode: 1, signal: null, stdout: "PASS transcript", stderr: "FAIL transcript",
@@ -379,10 +392,10 @@ test("the Mastra repair request bounds and groups derived evidence while keeping
       diagnostics.push(diagnostic);
       assert.match(prompt, /An accepted app specification/);
       assert.doesNotMatch(diagnostic, /PASSED PAYLOAD|FAIL transcript|PASS transcript|renderSwatchPage/);
-      assert.ok(Buffer.byteLength(diagnostic) < 3000);
+      assert.ok(Buffer.byteLength(diagnostic) < 4200);
       assert.ok(Buffer.byteLength(diagnostic) < Buffer.byteLength(JSON.stringify(failure)) / 10);
       const { scenarioCount, failedScenarioCount, failureGroupCount, failures } = brief.verification;
-      assert.deepEqual([scenarioCount, failedScenarioCount, failureGroupCount, failures.length], [10, 9, 7, 6]);
+      assert.deepEqual([scenarioCount, failedScenarioCount, failureGroupCount, failures.length], [36, 35, 7, 6]);
       const [navigation, failedBase, missingButton, differentTarget, mcp, startup] = failures;
       assert.equal(navigation.phase, "candidate");
       assert.deepEqual(navigation.scenarioIds, ["S2", "B3"]);
@@ -398,7 +411,20 @@ test("the Mastra repair request bounds and groups derived evidence while keeping
       assert.deepEqual(failedBase.scenarioIds, ["S4"]);
       assert.equal(missingButton.target, "Add Swatch");
       assert.match(missingButton.observed, /Timeout 5000ms exceeded[\s\S]*getByRole\('button'/);
-      assert.deepEqual(missingButton.scenarioIds, ["S5", "S6"]);
+      assert.equal(missingButton.count, 28);
+      assert.equal(missingButton.scenarioIds.length, 24);
+      assert.deepEqual(missingButton.scenarioIds.slice(0, 3), ["S9", "S10", "S11"]);
+      assert.deepEqual(missingButton.scenarioSamples.slice(0, 3), [
+        { id: "S9", name: "Adding from the form shows the row in the ink color",
+          completedFieldFills: { count: 2, labels: ["Ink name", "Color family"] } },
+        { id: "S10", name: "Submitting the form twice with the same name creates two records",
+          completedFieldFills: { count: 2, labels: ["Ink name", "Color family"] } },
+        { id: "S11", name: "An empty form submission is rejected", completedFieldFills: { count: 0, labels: [] } },
+      ]);
+      assert.ok(Buffer.byteLength(JSON.stringify(missingButton.scenarioSamples)) <= 768);
+      assert.deepEqual(missingButton.setup.writeReplays, {
+        count: 1, last: { scenarioId: "S10", phase: "candidate", action: "call", target: "addSwatch", replayVerified: true },
+      });
       assert.equal(differentTarget.target, "Save Swatch");
       assert.deepEqual(mcp.target, [1, "name"]);
       assert.equal(mcp.expected, "Blue Ink");

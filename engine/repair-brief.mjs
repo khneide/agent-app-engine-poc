@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 
 const groupLimit = 6;
 const scenarioIdLimit = 24;
+const scenarioSampleBytes = 768;
 
 // Bound values by their JSON-encoded byte size, including escaping and Unicode.
 function preview(value, limit = 320, preserveTail = false) {
@@ -55,8 +56,7 @@ function setupStep(step, scenarioId) {
   return { scenarioId, phase, action, target: preview(target, 120), ...(replayVerified && { replayVerified }) };
 }
 
-function collectSetup(setup, scenario, index) {
-  const preceding = (scenario.steps ?? []).slice(0, index).filter(step => step.status === "passed");
+function collectSetup(setup, scenario, preceding) {
   if (!setup.writeReplays) {
     const replayed = preceding.filter(step => step.replayVerified);
     if (replayed.length) {
@@ -65,6 +65,17 @@ function collectSetup(setup, scenario, index) {
   }
   setup.baseCall ??= setupStep(preceding.findLast(step => step.phase === "base" && step.action === "call"), scenario.scenarioId);
   setup.navigationOrRestart ??= setupStep(preceding.findLast(step => step.action === "open" || step.action === "restart"), scenario.scenarioId);
+}
+
+function scenarioSample(scenario, preceding, phase, action) {
+  const sample = { check: scenario.check, id: scenario.scenarioId, name: preview(scenario.scenario, 144) };
+  if (action === "click") {
+    const lastNavigation = preceding.findLastIndex(step => step.phase === phase && (step.action === "open" || step.action === "restart"));
+    const fills = preceding.slice(lastNavigation + 1).filter(step => step.phase === phase && step.action === "fill");
+    const labels = Array.from(new Set(fills.map(step => step.target))).slice(0, 3);
+    sample.completedFieldFills = { count: fills.length, labels: labels.map(label => preview(label, 48)) };
+  }
+  return sample;
 }
 
 function derivedFailures(scenarios) {
@@ -92,7 +103,7 @@ function derivedFailures(scenarios) {
       if (groups.size < groupLimit) {
         Object.assign(group, {
           phase,
-          firstScenario: { check: scenario.check, id: scenario.scenarioId, name: preview(scenario.scenario, 144) },
+          scenarioSamples: [],
           action, target: preview(target, 144), comparison, property, row: preview(row, 144),
           expected: preview(expected),
           observed: preview(observationIsDiagnostic ? readable(observed) : observed, 320, observationIsDiagnostic),
@@ -111,11 +122,14 @@ function derivedFailures(scenarios) {
     }
     const group = groups.get(key);
     group.count += 1;
-    if (!group.firstScenario) continue;
+    if (!group.scenarioSamples) continue;
     if (scenario.scenarioId && group.scenarioIds.length < scenarioIdLimit && !group.scenarioIds.includes(scenario.scenarioId)) {
       group.scenarioIds.push(scenario.scenarioId);
     }
-    collectSetup(group.setup, scenario, index === -1 ? undefined : index);
+    const preceding = (scenario.steps ?? []).slice(0, index === -1 ? undefined : index).filter(step => step.status === "passed");
+    const samples = [...group.scenarioSamples, scenarioSample(scenario, preceding, phase, action)];
+    if (Buffer.byteLength(JSON.stringify(samples)) <= scenarioSampleBytes) group.scenarioSamples = samples;
+    collectSetup(group.setup, scenario, preceding);
   }
   return {
     scenarioCount: scenarios.length, failedScenarioCount, failureGroupCount: groups.size,
