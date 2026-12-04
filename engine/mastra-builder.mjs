@@ -102,7 +102,7 @@ function planNotes({ interfaceChanges, migration }) {
 }
 
 export function createMastraBuilder(options) {
-  const { config, model } = createMastraModel(options);
+  const { config, model, runStage } = createMastraModel(options);
   const { provider, model: modelName } = config;
 
   const builderAgent = new Agent({
@@ -114,13 +114,14 @@ export function createMastraBuilder(options) {
   const mastra = new Mastra({ agents: { builder: builderAgent }, logger: false });
   const agent = mastra.getAgent("builder");
 
-  async function generate(prompt, tools, stage, { completed, submissionTools, hasCandidateSource }) {
+  async function generate(prompt, tools, stage, { completed, submissionTools, hasCandidateSource, attempt, recordModelCall }) {
     const { maxSteps, totalMs } = config.stages[stage];
     // A candidate with only one step still needs an opportunity to edit source.
     const reserveSubmissionStep = stage === "plan" || maxSteps > 1;
     let result;
     try {
-      result = await agent.generate(prompt, {
+      const modelStage = stage === "plan" ? "design" : stage;
+      result = await runStage({ stage: modelStage, attempt, recordModelCall }, providerOptions => agent.generate(prompt, {
         maxSteps,
         stopWhen: completed,
         prepareStep({ stepNumber }) {
@@ -132,9 +133,9 @@ export function createMastraBuilder(options) {
           }
         },
         toolsets: { workspace: tools },
-        providerOptions: config.providerOptions,
+        providerOptions,
         modelSettings: { ...config.modelSettings, timeout: { ...config.modelSettings.timeout, totalMs } },
-      });
+      }));
     } catch (error) {
       if (completed?.()) return;
       throw providerFailure(provider, error);
@@ -152,7 +153,7 @@ export function createMastraBuilder(options) {
     throw new Error("The builder ended before completing the stage. Check the model's response and tool support.");
   }
 
-  async function generateCandidate(prompt, workspace, stage) {
+  async function generateCandidate(prompt, workspace, stage, measurement) {
     let submitted = false;
     const tools = {
       ...inputTools(workspace),
@@ -172,6 +173,7 @@ export function createMastraBuilder(options) {
     };
     await generate(`${prompt}\n\nOnce the source is ready, call submit_candidate by itself. The independent runner performs execution and acceptance checks after submission. You do not need to run checks or write a summary.`,
       tools, stage, {
+        ...measurement,
         completed: () => submitted,
         submissionTools: ["submit_candidate"],
         async hasCandidateSource() { return (await workspace.listSource()).length > 0; },
@@ -180,7 +182,7 @@ export function createMastraBuilder(options) {
 
   return {
     identity: { provider, model: modelName, settings: config.recordedSettings },
-    async plan({ workspace }) {
+    async plan({ workspace, recordModelCall }) {
       const revising = Boolean(workspace.inputs.baseRevisionId);
       let submitted;
       const submit = outcome => {
@@ -212,6 +214,7 @@ export function createMastraBuilder(options) {
       const text = await generate(`${modelInputs(workspace)}
 
 Read only the skill materials directly relevant to planning storage, routes, and the declared surfaces. ${instructions}`, tools, "plan", {
+        recordModelCall,
         completed: () => submitted !== undefined,
         submissionTools: ["submit_plan", "request_clarification"],
       });
@@ -225,7 +228,7 @@ Read only the skill materials directly relevant to planning storage, routes, and
           : "The builder did not return a valid design and task list or a clarification question.");
       }
     },
-    async implement({ workspace, design, tasks, interfaceChanges, migration }) {
+    async implement({ workspace, design, tasks, interfaceChanges, migration, recordModelCall }) {
       const instructions = workspace.inputs.baseRevisionId
         ? `Read and edit the relevant files in the seeded source workspace. Use replace_source for targeted edits. ${migrationGuidance}`
         : "Read the relevant skill files and implement the plan from empty source. Use write_source to create each complete app file.";
@@ -233,9 +236,9 @@ Read only the skill materials directly relevant to planning storage, routes, and
 
 Design\n${design}\n\nTasks\n${tasks}${planNotes({ interfaceChanges, migration })}
 
-${instructions}`, workspace, "implement");
+${instructions}`, workspace, "implement", { attempt: 1, recordModelCall });
     },
-    async repair({ workspace, design, tasks, interfaceChanges, migration, failure }) {
+    async repair({ workspace, design, tasks, interfaceChanges, migration, failure, recordModelCall }) {
       const repeat = [];
       if (failure.previousAttempt?.sameSource) repeat.push("The last repair submitted identical source.");
       if (failure.previousAttempt?.sameDiagnostic) repeat.push("The last repair left the same verification failure.");
@@ -245,7 +248,9 @@ ${instructions}`, workspace, "implement");
 
 Design\n${design}\n\nTasks\n${tasks}${planNotes({ interfaceChanges, migration })}\n\nVerification diagnostic\n${JSON.stringify(repairBrief(failure))}
 
-${repeat.length ? repeat.join(" ") + "\n\n" : ""}Repair the observed failure with the smallest necessary edits and keep behaviors that already pass. Read the relevant source, then use replace_source for targeted changes without rewriting the whole file. Use write_source for new files or complete rewrites and delete_source for obsolete files.${workspace.inputs.baseRevisionId ? " " + migrationGuidance : ""}`, workspace, "repair");
+${repeat.length ? repeat.join(" ") + "\n\n" : ""}Repair the observed failure with the smallest necessary edits and keep behaviors that already pass. Read the relevant source, then use replace_source for targeted changes without rewriting the whole file. Use write_source for new files or complete rewrites and delete_source for obsolete files.${workspace.inputs.baseRevisionId ? " " + migrationGuidance : ""}`, workspace, "repair", {
+        attempt: failure.attempt === undefined ? undefined : failure.attempt + 1, recordModelCall,
+      });
     },
   };
 }

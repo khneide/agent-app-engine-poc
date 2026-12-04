@@ -695,7 +695,7 @@ export async function readVerificationSpec(buildDir) {
   return { specBytes, spec, current, clarification: sortClarification(current.scenarios) };
 }
 
-export async function deriveVerification({ buildDir, planner, base, acceptedSpec }) {
+export async function deriveVerification({ buildDir, planner, base, acceptedSpec, recordModelCall }) {
   const { specBytes, spec, current, clarification } = acceptedSpec ?? await readVerificationSpec(buildDir);
   if (clarification) return clarification;
 
@@ -714,7 +714,7 @@ export async function deriveVerification({ buildDir, planner, base, acceptedSpec
     const request = correction ? correctionInput(input, correction, targets, current, prior, scope) : input;
     if (correction) await retainPlanningEvidence(buildDir, `correction-request-${attempt}.json`, request);
     const response = await planner.plan(request,
-      { elapsedMs: Math.floor(performance.now() - started) });
+      { elapsedMs: Math.floor(performance.now() - started), attempt, recordModelCall });
     if (correction) {
       await retainPlanningEvidence(buildDir, `correction-${attempt}.json`, {
         mode: request.correction.mode, response: response ?? null,

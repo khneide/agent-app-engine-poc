@@ -59,14 +59,14 @@ function requestExtras(raw) {
   return body;
 }
 
-function reasoningEffort(env, provider) {
-  const effort = env.APP_ENGINE_MODEL_REASONING_EFFORT?.trim();
+function reasoningEffort(env, name, provider) {
+  const effort = env[name]?.trim();
   if (!effort) return undefined;
   const levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
   if (levels.includes(effort)) return effort;
   const numeric = Number(effort);
   if (provider === "omlx" && numeric >= 0.1 && numeric <= 0.99) return numeric;
-  throw new Error(`APP_ENGINE_MODEL_REASONING_EFFORT must be a supported effort level (${levels.join(", ")})${provider === "omlx" ? " or a number from 0.1 to 0.99" : ""}.`);
+  throw new Error(`${name} must be a supported effort level (${levels.join(", ")})${provider === "omlx" ? " or a number from 0.1 to 0.99" : ""}.`);
 }
 
 export function readModelConfig(env) {
@@ -93,7 +93,8 @@ export function readModelConfig(env) {
   });
   const temperature = numberSetting(env, "APP_ENGINE_MODEL_TEMPERATURE", { min: 0, max: 2 });
   const topP = numberSetting(env, "APP_ENGINE_MODEL_TOP_P", { min: 0, max: 1 });
-  const effort = reasoningEffort(env, provider);
+  const effort = reasoningEffort(env, "APP_ENGINE_MODEL_REASONING_EFFORT", provider);
+  const repairReasoningEffort = reasoningEffort(env, "APP_ENGINE_REPAIR_REASONING_EFFORT", provider);
   const extraBody = requestExtras(env.APP_ENGINE_MODEL_EXTRA_BODY);
   const extraBodyDigest = Object.keys(extraBody).length > 0
     ? `sha256:${createHash("sha256").update(JSON.stringify(extraBody)).digest("hex")}`
@@ -121,12 +122,13 @@ export function readModelConfig(env) {
   }));
 
   return {
-    provider, model, baseURL, apiKey, extraBody, stages,
+    provider, model, baseURL, apiKey, extraBody, stages, repairReasoningEffort,
     modelSettings: { maxOutputTokens, maxRetries, timeout: { stepMs }, ...(!local && { temperature, topP }) },
     providerOptions: local ? undefined : { openai: { reasoningEffort: effort } },
     recordedSettings: {
       maxOutputTokens, maxRetries, stepMs, stages,
       ...(effort !== undefined && { reasoningEffort: effort }),
+      ...(repairReasoningEffort !== undefined && { repairReasoningEffort }),
       ...(temperature !== undefined && { temperature }),
       ...(topP !== undefined && { topP }),
       ...(extraBodyDigest && { extraBodyDigest }),

@@ -26,7 +26,7 @@ For a scoped correction, coverage of untouched scenarios is supplied by the engi
 For a replacement correction, resolve the diagnostics in previousDraft and return the complete plan, preserving valid entries. In either correction mode, base.relatedChecks provides earlier checks referenced by the diagnostics when available.`;
 
 export function createMastraVerificationPlanner(options) {
-  const { config, model } = createMastraModel(options);
+  const { config, model, runStage } = createMastraModel(options);
   const planner = new Agent({
     id: "acceptance-verification-planner",
     name: "Acceptance verification planner",
@@ -37,7 +37,7 @@ export function createMastraVerificationPlanner(options) {
   const agent = mastra.getAgent("verifier");
   return {
     identity: { provider: config.provider, model: config.model, settings: config.recordedSettings },
-    async plan(input, { elapsedMs = 0 } = {}) {
+    async plan(input, { elapsedMs = 0, attempt, recordModelCall } = {}) {
       const schema = input.correction?.mode === "scoped"
         ? verificationCorrectionSchema(Object.keys(input.correction.targets))
         : input.base ? revisionVerificationPlanSchema : verificationPlanSchema;
@@ -45,14 +45,15 @@ export function createMastraVerificationPlanner(options) {
       if (totalMs <= 0) throw new Error("The verification planning deadline expired before correcting the rejected plan.");
       let result;
       try {
-        result = await agent.generate(JSON.stringify(input), {
+        const stage = input.correction ? "verification-correction" : "verification-planning";
+        result = await runStage({ stage, attempt, recordModelCall }, providerOptions => agent.generate(JSON.stringify(input), {
           maxSteps: 1,
           structuredOutput: { schema, jsonPromptInjection: "system", errorStrategy: "strict" },
-          providerOptions: config.providerOptions,
+          providerOptions,
           modelSettings: {
             ...config.modelSettings, timeout: { ...config.modelSettings.timeout, totalMs },
           },
-        });
+        }));
       } catch (error) {
         throw providerFailure(config.provider, error);
       }

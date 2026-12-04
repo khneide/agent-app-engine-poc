@@ -100,6 +100,25 @@ The service SHALL check the candidate package against the build's acceptance che
 - **AND** a sampled failed assertion includes its scenario, failing action, and bounded expected and observed values, with the source operation and array length when recorded
 - **AND** a full inspection can still retrieve the complete build record with all attempts and observations
 
+### Requirement: Measure model calls by build stage
+The service SHALL retain per-call measurements for an accepted build's Mastra model calls. Full build inspection SHALL expose each call's stage, applicable attempt, provider, model, elapsed time, reasoning effort sent, available token counts, and outcome. Measurements SHALL exclude prompts, model-generated content, raw provider errors, and credentials.
+
+#### Scenario: Concurrent builds retain independent model measurements
+- **GIVEN** two accepted builds use the same Mastra agents concurrently
+- **WHEN** one build passes after a verification plan correction and a candidate repair and the other build's correction exceeds its model deadline
+- **THEN** the passing build retains its own successful verification planning, correction, design, implementation, and repair call measurements
+- **AND** the failed build retains its own planning and correction measurements, with the deadline failure identified on the correction
+
+#### Scenario: The provider rejects a model call
+- **WHEN** a provider rejects an accepted build's model request
+- **THEN** full inspection identifies the failed call and any available HTTP status without retaining the provider's error body
+
+#### Scenario: The operator sets repair reasoning effort
+- **GIVEN** an operator configures a reasoning effort for repair
+- **WHEN** the builder plans, writes, and repairs a candidate
+- **THEN** repair uses that effort while other stages use the global setting or provider default
+- **AND** with the repair setting unset, all stages inherit the global setting or provider default
+
 ### Requirement: Correct rejected acceptance plans before generation
 The service SHALL allow one corrective retry within the original planning deadline. When validation identifies safe section and scenario targets, it SHALL request scoped edits, preserve untouched entries, and validate the merged plan. Otherwise it SHALL request a complete replacement. The service SHALL retain rejected drafts, diagnostics, and corrections privately and freeze only a validated plan. Valid clarification and unsupported outcomes SHALL remain terminal.
 

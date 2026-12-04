@@ -189,6 +189,8 @@ The engine also accepts `APP_ENGINE_PROVIDER=openai`, a model with tool support 
 
 Use the optional settings in [.env.example](.env.example) to control reasoning effort, sampling, output length, and planning, implementation, and repair limits. `APP_ENGINE_MODEL_EXTRA_BODY` accepts a JSON object with provider-specific generation options. Review that value when selecting a different provider.
 
+To try a different effort for repairs, prefix the generation command below with `APP_ENGINE_REPAIR_REASONING_EFFORT=medium`. For a service run, set that variable in its ignored environment file before starting it. A missing or empty setting makes repairs inherit `APP_ENGINE_MODEL_REASONING_EFFORT` or the provider default. Use an effort supported by the configured model. [Matched repair replay](openspec/changes/serve-agent-apps/repair-benchmark.md)
+
 For oMLX, the engine requests up to 32,768 output tokens per model call, shared between reasoning and the response. The Qwen example uses high effort and leaves the thinking budget to the model. Each call can run for up to one hour. Planning and repair each allow 90 minutes, and implementation allows two hours. To override these deadlines, set the corresponding timeout variables in the engine environment and restart the service.
 
 The [live verification record](openspec/changes/generate-app-package/evidence.md#live-verification) captures the exact settings and outcomes of the observed oMLX runs.
@@ -213,6 +215,8 @@ node engine/cli.mjs inspect --state-dir "$state_dir" --build "$build_id" --spec
 ```
 
 Inspection shows the model and input versions, design and task paths, and each attempt's retained source and verification result. The paths are relative to `$state_dir/builds/$build_id`. Invalid submissions return strict diagnostics before the engine assigns a build ID.
+
+Full inspection also includes `modelCalls` on builds that reached a Mastra model. Each entry records the verification planning, verification correction, design, implementation, or repair stage, the provider and model, elapsed milliseconds, and success or error. Planning attempt numbers count the independent planner's drafts. Implementation and repair attempt numbers identify the candidate's upcoming verification attempt. The sent reasoning effort and provider-reported input, output, cache, and reasoning token counts appear when available. The MCP `get_build` full view includes the same measurements.
 
 Deploy a passing revision using a free loopback port. The app reports `status: "ready"` and opens with empty history. Stop it with Ctrl-C.
 

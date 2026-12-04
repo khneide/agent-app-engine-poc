@@ -4,11 +4,14 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { inspectBuild } from "./build.mjs";
 import { createBuilderWorkspace } from "./builder-workspace.mjs";
 import { generatePackage } from "./generate.mjs";
 import { createMastraBuilder } from "./mastra-builder.mjs";
+import { createMastraVerificationPlanner } from "./mastra-verifier.mjs";
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
@@ -64,7 +67,8 @@ async function buildFixture(t, complete, {
   return { record, buildDir, calls };
 }
 
-function reply({ text = null, tool, args, finish = tool ? "tool_calls" : "stop" }) {
+function reply({ text = null, tool, args, finish = tool ? "tool_calls" : "stop",
+  usage = { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }) {
   return Response.json({
     id: "completion",
     object: "chat.completion",
@@ -79,7 +83,7 @@ function reply({ text = null, tool, args, finish = tool ? "tool_calls" : "stop" 
         ...(tool && { tool_calls: [{ id: "tool-call", type: "function", function: { name: tool, arguments: JSON.stringify(args) } }] }),
       },
     }],
-    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+    usage,
   });
 }
 
@@ -129,6 +133,14 @@ test("the Mastra builder plans with read-only tools and an output limit still su
   assert.equal(record.model.provider, "ollama");
   assert.equal(record.model.model, "scripted-provider");
   assert.equal(record.model.settings.maxOutputTokens, 12_000);
+  assert.deepEqual(record.modelCalls.map(({ stage, attempt, outcome }) => [stage, attempt, outcome]), [
+    ["design", undefined, "success"], ["design", undefined, "success"],
+    ["implement", 1, "success"], ["implement", 1, "success"],
+  ]);
+  for (const call of record.modelCalls) {
+    assert.equal(call.reasoningEffort, undefined);
+    assert.deepEqual([call.inputTokens, call.outputTokens, call.cachedInputTokens], [10, 10, undefined]);
+  }
   assert.ok(record.mastraVersion);
   assert.ok(record.inputs.skills.every(skill => skill.revision));
   assert.equal(await readFile(join(buildDir, record.design), "utf8"), `${design}\n`);
@@ -466,6 +478,126 @@ test("a provider error retains an actionable stage diagnostic without persisting
   assert.equal(record.stage, "planning");
   assert.match(record.message, /HTTP 401.*Check the model provider credentials and access/);
   assert.ok(!record.revisionId);
+  const [{ elapsedMs, ...call }] = record.modelCalls;
+  assert.ok(elapsedMs >= 0);
+  assert.deepEqual(call, {
+    stage: "design", provider: "ollama", model: "scripted-provider",
+    httpStatus: 401, outcome: "error", errorKind: "provider",
+  });
+});
+
+test("concurrent builds retain their own planning, correction, design, implementation and repair costs", async t => {
+  const root = await mkdtemp(join(tmpdir(), "app-engine-stage-costs-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateDir = join(root, "state");
+  const ready = "Ready for inspection";
+  const pending = "Under review";
+  async function prepareSpec(name, label) {
+    const path = join(root, name + ".md");
+    await writeFile(path, `# Status Board Specification
+
+## Purpose
+
+Display the current status on a standalone page so a visitor can read it.
+
+## Requirements
+
+### Requirement: Display status
+The browser SHALL display the current status.
+
+#### Scenario: Open the status board
+- **WHEN** the visitor opens the browser page
+- **THEN** the page shows "${label}"
+`);
+    return path;
+  }
+  const specPaths = await Promise.all([prepareSpec("complete", ready), prepareSpec("deadline", pending)]);
+  const { promise: startedBoth, resolve: bothStarted } = Promise.withResolvers();
+  let initialPlans = 0;
+  const settings = {
+    APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "builder-fixture",
+    APP_ENGINE_MODEL_REASONING_EFFORT: "high", APP_ENGINE_REPAIR_REASONING_EFFORT: "medium",
+  };
+  const verificationPlanner = createMastraVerificationPlanner({
+    env: { ...settings, APP_ENGINE_MODEL: "planner-fixture", APP_ENGINE_MODEL_STEP_TIMEOUT_MS: "2000" },
+    async fetch(_url, options) {
+      const body = JSON.parse(options.body);
+      const input = JSON.parse(body.messages.at(-1).content);
+      const completes = input.spec?.includes(ready) || JSON.stringify(input).includes(ready);
+      assert.equal(body.reasoning_effort, "high");
+      if (!input.correction) {
+        if (++initialPlans === 2) bothStarted();
+        await startedBoth;
+        return reply({ text: JSON.stringify({ status: "planned", checks: [] }),
+          usage: { prompt_tokens: completes ? 50 : 60, completion_tokens: 7 } });
+      }
+      if (!completes) {
+        // A transport can ignore cancellation. Keep it pending past Mastra's deadline.
+        await delay(2400);
+        return reply({ text: "Too late to correct" });
+      }
+      const steps = [{ action: "open", path: "/" }, { action: "assert-visible", text: ready }];
+      return reply({
+        text: JSON.stringify({ status: "corrected", checks: [{ scenario: "S1", entries: [{ steps }] }] }),
+        usage: {
+          prompt_tokens: 75, completion_tokens: 15,
+          prompt_tokens_details: { cached_tokens: 40 }, completion_tokens_details: { reasoning_tokens: 0 },
+        },
+      });
+    },
+  });
+  const source = "pb_hooks/status.pb.js";
+  const before = "Before repair";
+  const outputs = [
+    reply({ tool: "submit_plan", args: { design: "Serve a simple page.", tasks: "Write the routes." } }),
+    reply({ tool: "write_source", args: { path: source, contents:
+      `routerAdd("GET", "/healthz", e => e.json(200, {status:"ok"}));
+routerAdd("GET", "/{$}", e => e.html(200, "<p>${before}</p>"));\n` } }),
+    reply({ tool: "write_source", args: { path: "pb_hooks/app-surfaces.json", contents: '{"browser":{"path":"/"}}' } }),
+    reply({ tool: "submit_candidate", args: {} }),
+    reply({ tool: "replace_source", args: { path: source, oldText: before, newText: ready } }),
+    reply({ tool: "submit_candidate", args: {} }),
+  ];
+  const efforts = [];
+  const builder = createMastraBuilder({
+    env: settings,
+    fetch(_url, options) {
+      const { reasoning_effort } = JSON.parse(options.body);
+      efforts.push(reasoning_effort);
+      return outputs.shift();
+    },
+  });
+  const [passed, failed] = await Promise.all(specPaths.map(specPath =>
+    generatePackage({ stateDir, specPath, builder, verificationPlanner, maxRepairs: 1 })));
+  assert.deepEqual(efforts, ["high", "high", "high", "high", "medium", "medium"]);
+  assert.equal(passed.status, "passed", passed.message ?? passed.verification?.stderr);
+  assert.deepEqual(passed.attempts.map(({ status }) => status), ["failed", "passed"]);
+  assert.deepEqual(passed.modelCalls.map(({ stage, attempt, reasoningEffort, inputTokens }) =>
+    [stage, attempt, reasoningEffort, inputTokens]), [
+    ["verification-planning", 1, "high", 50],
+    ["verification-correction", 2, "high", 75],
+    ["design", undefined, "high", 10],
+    ["implement", 1, "high", 10], ["implement", 1, "high", 10], ["implement", 1, "high", 10],
+    ["repair", 2, "medium", 10], ["repair", 2, "medium", 10],
+  ]);
+  const { outputTokens, cachedInputTokens, reasoningOutputTokens } = passed.modelCalls[1];
+  assert.deepEqual([outputTokens, cachedInputTokens, reasoningOutputTokens], [15, 40, 0]);
+  assert.ok(passed.modelCalls.every(call => call.elapsedMs >= 0 && call.outcome === "success"));
+
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.stage, "verification-planning");
+  assert.equal(failed.modelCalls[0].inputTokens, 60);
+  assert.equal(failed.modelCalls.length, 2);
+  const { elapsedMs, ...correction } = failed.modelCalls[1];
+  assert.ok(elapsedMs >= 1900);
+  assert.deepEqual(correction, {
+    stage: "verification-correction", attempt: 2, provider: "ollama", model: "planner-fixture",
+    reasoningEffort: "high", outcome: "error", errorKind: "deadline",
+  });
+  for (const build of [passed, failed]) {
+    const record = await inspectBuild({ stateDir, buildId: build.buildId });
+    assert.deepEqual(record.modelCalls, build.modelCalls);
+  }
 });
 
 test("oMLX receives its own credential and Qwen tuning while inspection records safe settings only", async t => {
@@ -550,6 +682,49 @@ test("switching to OpenAI uses Responses and its native effort field", async t =
   assert.equal(record.question, question);
 });
 
+test("OpenAI repair uses the repair effort in the native Responses field", async t => {
+  const buildDir = await mkdtemp(join(tmpdir(), "app-engine-openai-repair-"));
+  t.after(() => rm(buildDir, { recursive: true, force: true }));
+  await writeFile(join(buildDir, "spec.md"), "An app specification\n");
+  const workspace = await createBuilderWorkspace({ buildDir });
+  const observations = [];
+  const builder = createMastraBuilder({
+    env: {
+      APP_ENGINE_PROVIDER: "openai", APP_ENGINE_MODEL: "gpt-5.4", OPENAI_API_KEY: credential,
+      APP_ENGINE_MODEL_REASONING_EFFORT: "high", APP_ENGINE_REPAIR_REASONING_EFFORT: "medium",
+    },
+    fetch(_url, options) {
+      const body = JSON.parse(options.body);
+      assert.equal(body.reasoning.effort, "medium");
+      assert.equal(body.reasoning_effort, undefined);
+      return Response.json({
+        id: "resp_repair", model: "gpt-5.4", created_at: 1, status: "completed",
+        output: [{
+          type: "message", role: "assistant", id: "msg_repair",
+          content: [{ type: "output_text", text: "Repair complete.", annotations: [] }],
+        }],
+        usage: {
+          input_tokens: 40, output_tokens: 2, total_tokens: 42,
+          input_tokens_details: { cached_tokens: 0 },
+        },
+      });
+    },
+  });
+  await builder.repair({
+    workspace, design: "Create an app.", tasks: "Implement the hook.",
+    failure: { attempt: 2, message: "The package did not start." },
+    recordModelCall: call => observations.push(call),
+  });
+  assert.equal(observations.length, 1);
+  const [{ elapsedMs, ...call }] = observations;
+  assert.ok(elapsedMs >= 0);
+  assert.deepEqual(call, {
+    stage: "repair", attempt: 3, provider: "openai", model: "gpt-5.4",
+    reasoningEffort: "medium", httpStatus: 200, outcome: "success",
+    inputTokens: 40, outputTokens: 2, cachedInputTokens: 0,
+  });
+});
+
 test("model configuration rejects credential, authority, and request overrides before calling the provider", () => {
   const local = { APP_ENGINE_PROVIDER: "omlx", APP_ENGINE_MODEL: "qwen3.8", OMLX_API_KEY: credential };
   for (const [overrides, diagnostic] of [
@@ -557,6 +732,7 @@ test("model configuration rejects credential, authority, and request overrides b
     [{ APP_ENGINE_MODEL_BASE_URL: "https://api.openai.com/v1" }, /local OpenAI-compatible/],
     [{ APP_ENGINE_MODEL_BASE_URL: `http://${credential}@127.0.0.1:8000/v1` }, /local OpenAI-compatible/],
     [{ APP_ENGINE_MODEL_REASONING_EFFORT: "unbounded" }, /supported effort level/],
+    [{ APP_ENGINE_REPAIR_REASONING_EFFORT: "unbounded" }, /APP_ENGINE_REPAIR_REASONING_EFFORT.*supported effort level/],
     [{ APP_ENGINE_MODEL_TOP_P: "1.1" }, /TOP_P/],
     [{ APP_ENGINE_REPAIR_MAX_STEPS: "0" }, /REPAIR_MAX_STEPS/],
     [{ APP_ENGINE_MODEL_EXTRA_BODY: "[1]" }, /JSON object/],

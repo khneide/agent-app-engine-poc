@@ -44,6 +44,8 @@ export async function runGeneration({
   stateDir, buildDir, buildId, runnerPath, maxRepairs, builder, verificationPlanner, baseRevisionId,
 }) {
   let activeBuilder, workspace, plan, base, checkAttempt;
+  const modelCalls = [];
+  const recordModelCall = call => modelCalls.push(call);
   let evidence = {
     buildId,
     ...(baseRevisionId && { baseRevisionId }),
@@ -55,7 +57,7 @@ export async function runGeneration({
   };
 
   async function save(fields) {
-    evidence = { ...evidence, ...fields };
+    evidence = { ...evidence, ...fields, ...(modelCalls.length > 0 && { modelCalls: [...modelCalls] }) };
     await writeBuildRecord(buildDir, evidence);
     return evidence;
   }
@@ -78,7 +80,7 @@ export async function runGeneration({
         await save({ stage: "verification-planning" });
         const planner = verificationPlanner ?? createMastraVerificationPlanner();
         if (planner.identity) await save({ verificationPlanner: planner.identity });
-        const result = await deriveVerification({ buildDir, planner, base, acceptedSpec });
+        const result = await deriveVerification({ buildDir, planner, base, acceptedSpec, recordModelCall });
         if (result.status !== "planned") {
           await save(result);
           return done;
@@ -110,7 +112,7 @@ export async function runGeneration({
       const { provider, model, settings } = activeBuilder.identity;
       await save({ stage: "planning", model: { provider, model, ...(settings && { settings }) } });
       const planSchema = base ? revisionBuilderPlanSchema : builderPlanSchema;
-      plan = planSchema.parse(await activeBuilder.plan({ workspace }));
+      plan = planSchema.parse(await activeBuilder.plan({ workspace, recordModelCall }));
       if ("question" in plan) {
         await save({ status: "needs-clarification", question: plan.question });
         return done;
@@ -134,7 +136,7 @@ export async function runGeneration({
       if (inputData.phase === "done") return inputData;
       await save({ stage: "implementation" });
       try {
-        await activeBuilder.implement({ workspace, ...plan });
+        await activeBuilder.implement({ workspace, ...plan, recordModelCall });
       } finally {
         await save({ sourceFiles: await workspace.listSource() });
       }
@@ -155,7 +157,7 @@ export async function runGeneration({
         const failure = repairFailure(attempts);
         await save({ stage: "repair" });
         try {
-          await activeBuilder.repair({ workspace, ...plan, failure });
+          await activeBuilder.repair({ workspace, ...plan, failure, recordModelCall });
         } finally {
           await save({ sourceFiles: await workspace.listSource() });
         }

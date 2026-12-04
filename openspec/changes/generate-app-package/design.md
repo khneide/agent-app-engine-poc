@@ -36,4 +36,8 @@ If a coding or repair call reports its model output limit or reaches its step li
 
 Extend `inspect` with the accepted inputs, provider and model identity, Mastra and skill versions, runner version or digest, design and tasks, and the generated source and diagnostics for each attempted candidate. Local artifact paths under the build are sufficient. Record the package digest and revision for the passing attempt. An initial build has no base revision. Credentials stay in the model caller's environment.
 
+The engine attaches a build-local collector to each Mastra stage invocation. The non-streaming provider adapter measures individual calls, including retried calls and calls aborted by a model deadline. It records safe fields from the provider's response metadata and elapsed time. The workflow persists them with its build record and full inspection exposes them. This boundary gives the engine build and candidate attempt attribution and keeps prompt, response content, and raw provider errors out of the measurements.
+
+The optional repair reasoning setting resolves at the same boundary. Repair uses the configured provider's reasoning field, and inherits global reasoning or the provider default when the repair setting is unset.
+
 Use fixed outputs to prove invalid input, clarification, model failure, first-pass success, repair after failure, and budget exhaustion without live credentials. Separately run a live generation from a clean checkout. The independent workout runner must pass against the resulting package without a human editing the source, relaxing a check, or supplying the reference implementation. A first-pass live success is valid. The deterministic repair test supplies reproducible evidence for the failure path.
