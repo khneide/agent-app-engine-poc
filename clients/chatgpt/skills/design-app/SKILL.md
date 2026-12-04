@@ -1,6 +1,6 @@
 ---
 name: design-app
-description: Guide recurring record-keeping across chats and decisions to use, build, or update an app. Use before starting or submitting an app build. Ask about unresolved outcomes and turn clear app behavior into strict OpenSpec.
+description: Guide recurring record-keeping across chats and decisions to use, build, or update an app. Use when asked to show or open an existing app or before submitting a build. Ask about unresolved outcomes and turn clear app behavior into strict OpenSpec.
 ---
 
 # Design an app from the user's workflow
@@ -18,6 +18,12 @@ Start with what the user wants to accomplish now and what they expect to do late
 | “Build me a reading log I can query from chat.” | If an existing app might already meet the request, inspect it. Create a new app when the capability is missing and a distinct app fits the request. Honor an explicit request for a separate app. |
 
 For an existing app, use `describe_app` to get the current operation and argument schema. Call `query_app` for reads and `change_app_data` for writes. Read a successful call's app output from `result`. Assign each intended write a fresh `requestId`. If its response is lost, retry with the same app, operation, arguments, and ID. If the app is unavailable, report its diagnostic and keep its identity for a later retry.
+
+## Show or open an existing app
+
+For “show me the app” or “give me the URL,” find the app if needed and call `describe_app` for its current availability and surfaces. For a ready app, share a browser link only when the current description or just-completed successful deployment explicitly returns `browserURL`. Use that exact URL. Refresh it through `describe_app` on a later request because the loopback URL can change after restart.
+
+If a ready app has only MCP, explain that the user can use it through chat and give a concrete example from its discovered operations. When asked to see the app or its records, use an appropriate discovered read and present the live result directly in chat. If the user asks to add a browser page to that app, follow the revision workflow below. Specify how the new page uses records already saved in the app. Use the original app ID when deploying a tested revision and honor any request to leave it undeployed.
 
 ## Write the behavioral OpenSpec
 

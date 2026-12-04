@@ -17,6 +17,7 @@ const weeklyExercises = {
 // trace are fixture-only so the standalone reference keeps its documented surface.
 export async function addGatewayFixture(workspace, {
   revised = false, declareWrite = true, receiptCases = false, receipts = true, declareReplay = receipts,
+  browser = true, listExercises = revised,
 } = {}) {
   const path = "pb_hooks/mcp.js";
   const minimumExercise = revised ? 2 : 1;
@@ -28,7 +29,7 @@ export async function addGatewayFixture(workspace, {
       `routerAdd("${method}", "${workoutMcpPath}",`);
   }
   await workspace.writeSource("pb_hooks/app-surfaces.json", JSON.stringify({
-    browser: { path: "/" }, mcp: { path: workoutMcpPath },
+    ...(browser && { browser: { path: "/" } }), mcp: { path: workoutMcpPath },
   }));
   await workspace.replaceSource(path, '    inputSchema: {', `    inputSchema: {
         $id: "https://workout.example/operation-input",
@@ -54,7 +55,7 @@ const recordWorkoutSet = {
         properties: { saved: { const: true }${receiptCases ? ', id: { type: "string" }' : ""} },
     },
 };
-${revised ? exerciseList : ""}
+${listExercises ? exerciseList : ""}
 function logCall(app, params) {
     const path = app.dataDir() + "/mcp-dispatch.json";
     let calls = [];
@@ -74,7 +75,7 @@ function toolError(message) {
 function rpcError(`);
   await workspace.replaceSource(path, "            result = { tools: [weeklyTotals] };", `
             result = params?.cursor === "remaining"
-                ? { tools: [recordWorkoutSet${revised ? ", weeklyExercises" : ""}] }
+                ? { tools: [recordWorkoutSet${listExercises ? ", weeklyExercises" : ""}] }
                 : { tools: [weeklyTotals], nextCursor: "remaining" };`);
   await workspace.replaceSource(path, "            const { workingSets } = workouts.weeklyReport", `
             if (args.weekStarting === "2026-12-07") {
@@ -112,7 +113,7 @@ function rpcError(`);
                 }` : ""}
                 break;
             }
-${revised ? `            if (params.name === weeklyExercises.name) {
+${listExercises ? `            if (params.name === weeklyExercises.name) {
                 const week = params.arguments?.weekStarting;
                 if (!workouts.isMonday(week)) {
                     result = toolError("Provide a Monday date.");

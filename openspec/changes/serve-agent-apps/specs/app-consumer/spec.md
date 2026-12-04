@@ -22,6 +22,32 @@ The consumer SHALL include a skill that considers the user's intent, the value o
 - **WHEN** the desired operations and outcomes are clear
 - **THEN** the agent submits a spec for a new app without requiring the user to write the OpenSpec or provide tests
 
+### Requirement: Show the current surface of a deployed app
+The skill SHALL guide the agent to check the app's current availability and surfaces. It SHALL use the explicitly returned browser URL for a ready app, or use the app's live read operations to show records in chat when its only surface is MCP.
+
+#### Scenario: Provide the live browser link
+- **GIVEN** the current description or successful deployment of a ready app includes a browser URL
+- **WHEN** the user asks to open the app or get its URL
+- **THEN** the agent provides that exact URL
+- **AND** the agent refreshes the description when the user asks again after the service restarts
+
+#### Scenario: Show the live records of an MCP-only app
+- **GIVEN** a ready app declares only MCP and exposes a read for the requested records
+- **WHEN** the user asks to see the app or its records
+- **THEN** the agent calls the read and presents the current result in chat
+- **AND** it explains how the user can use the app through chat
+
+#### Scenario: An app is temporarily unavailable
+- **GIVEN** the current description reports an app as unavailable
+- **WHEN** the user asks to open the app
+- **THEN** the agent reports the diagnostic and retains the app's identity for retry
+
+#### Scenario: Add a browser page to an MCP-only app
+- **GIVEN** an MCP-only app already contains user records
+- **WHEN** the user requests a browser page for the same app
+- **THEN** the agent submits a revision using that app's live base and specifies what the browser shows for a record from the base
+- **AND** if the revision passes and deployment is in scope, the agent deploys it to the existing app ID
+
 ### Requirement: Specify observable behavior from the user's workflow
 The skill SHALL guide the agent to produce a complete, strict OpenSpec whose requirements and examples describe the user's intended actions on the requested surfaces. It SHALL guide the agent to resolve material ambiguity before submitting a build, using conversation context or one focused question at a time. Each promised agent action SHALL have a discoverable operation with inputs, effect, and observable result.
 

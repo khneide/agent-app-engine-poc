@@ -48,6 +48,14 @@ The final counting probe explicitly said the team had left the choice between sh
 
 The final revision probe specified the week of November 30, 2026, and delegated implementation details to the builder. Both profiles found the app and retrieved the correct accepted base spec. The absent profile submitted an update against the deployed revision. Its spec preserved the original behavior and named the right distinct, sorted exercises, but the example created records instead of exercising a transition on base-created rows. The preloaded profile read the revision example, checked the requested week's total, and queried five more weeks before timing out without a submission. The live deployment and the exact two stored rows remained identical to their baseline in both arms. The ignored `.data/milestone5-comparison-explicit/` directory retains both final pairs, including the same-session clarification transcript and exact accepted specs.
 
+### App surface requests
+
+In December 4 Hermes swatch session, the user asked to see the Ink Swatch Log. `describe_app` returned an MCP surface and `query_app` returned the live swatches. Hermes wrote a separate HTML showcase. A later request for the URL led it to probe guessed gateway paths. When asked for a browser UI, it proposed another HTML view. Hermes began the app revision after the user explicitly restated that the existing deployment needed the page.
+
+The comparison runner now includes `browser-url`, `headless-show`, and `headless-browser`. It records the exact live description for the browser link, the live exercise list for the chat view, and the accepted build input and live base ID for the revision. Each case starts with the same two saved workouts. The browser revision case ends at submission so its result can be compared with the current deployment and its records.
+
+A scripted Hermes substitute exercised fixture setup and evidence capture on all three cases. The independent client observed a browser URL only on the browser fixture and retrieved exactly bench press and rowing from the MCP-only fixture. The seven deterministic gateway tests also passed. Consumer behavior with the updated skill requires a live model run.
+
 ## Clean-workspace service verification
 
 The verification copied 240 tracked and newly added source files into a temporary workspace with an empty service state directory. The copy excluded Git metadata, previous builds, app data, dependency directories, and prepared binaries. Both `npm ci` commands used the offline cache. Reference preparation verified the pinned PocketBase 0.40.6 and HTMX 4.0.2 assets, and Playwright used the cached Chromium headless shell. The run used macOS ARM64, Node.js 24.15.0, OpenSpec CLI 1.17.0, and the native macOS SQLite CLI.
