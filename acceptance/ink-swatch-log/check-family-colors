@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs, promisify } from "node:util";
+import { chromium } from "playwright";
+import { appWriteReceipt, connectAppMcp } from "../../engine/app-mcp.mjs";
+import { launchPackage } from "../../engine/runtime.mjs";
+
+const { values: { package: candidate, "base-package": base } } = parseArgs({
+  options: { package: { type: "string" }, "base-package": { type: "string" } },
+});
+assert.ok(candidate && base, "Both --package and --base-package are required.");
+const exec = promisify(execFile);
+
+async function withSwatches(browser, packageDir, dataDir, check) {
+  await mkdir(dataDir, { recursive: true });
+  const runtime = await launchPackage({ packageDir, dataDir });
+  let mcp, context;
+  try {
+    await runtime.ready();
+    mcp = await connectAppMcp(runtime.baseURL, "/mcp");
+    context = await browser.newContext({ acceptDownloads: false, serviceWorkers: "block" });
+    context.setDefaultTimeout(5000);
+    await context.route("**/*", async route => {
+      if (new URL(route.request().url()).origin !== runtime.baseURL) return route.abort();
+      const response = await route.fetch({ maxRedirects: 0 });
+      const location = response.headers().location;
+      if (location && new URL(location, response.url()).origin !== runtime.baseURL) return route.abort();
+      return route.fulfill({ response });
+    });
+    await context.routeWebSocket("**/*", socket => socket.close());
+    async function write(swatch, requestId, replayed) {
+      const result = await mcp.call("addSwatch", swatch, requestId);
+      assert.ifError(result.isError ? new Error(JSON.stringify(result.content)) : null);
+      assert.deepEqual(result.structuredContent, swatch);
+      assert.equal(appWriteReceipt(result, requestId).replayed, replayed);
+    }
+    await check({
+      page: await context.newPage(),
+      baseURL: runtime.baseURL,
+      add: (inkName, colorFamily) =>
+        write({ inkName, colorFamily }, `add:${inkName}:${colorFamily}`, false),
+      replay: (inkName, colorFamily) =>
+        write({ inkName, colorFamily }, `add:${inkName}:${colorFamily}`, true),
+      async list() {
+        const result = await mcp.call("listSwatches", {});
+        assert.ifError(result.isError ? new Error(JSON.stringify(result.content)) : null);
+        return result.structuredContent.items;
+      },
+    });
+    runtime.assertRunning();
+  } finally {
+    try {
+      await Promise.all([mcp?.close(), context?.close()]);
+    } finally {
+      await runtime.stop();
+    }
+  }
+}
+
+async function displayed(page, baseURL) {
+  const response = await page.goto(baseURL);
+  assert.equal(response?.status(), 200, "Browser listing status");
+  assert.equal(await page.title(), "Ink Swatch Log");
+  return page.locator("table tbody tr").evaluateAll(rows => rows.map(row => {
+    if (row.getClientRects().length === 0 || getComputedStyle(row.cells[0]).visibility !== "visible") {
+      throw new Error("A swatch row was hidden.");
+    }
+    const channels = getComputedStyle(row.cells[0]).color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+    if (!channels) throw new Error("Expected an opaque RGB text color.");
+    return {
+      inkName: row.cells[0].textContent,
+      colorFamily: row.cells[1].textContent,
+      color: "#" + channels.slice(1).map(value => Number(value).toString(16).padStart(2, "0")).join(""),
+    };
+  }));
+}
+
+async function storedSwatches(dataDir) {
+  const db = pathToFileURL(join(dataDir, "data.db"));
+  db.searchParams.set("immutable", "1");
+  const { stdout } = await exec("sqlite3", [
+    "-batch", "-safe", "-readonly", "-init", "/dev/null", "-json", db.href,
+    "SELECT id, ink_name, color_family FROM swatches ORDER BY id;",
+  ]);
+  return JSON.parse(stdout);
+}
+
+function expectSameListing(rows, items) {
+  const visible = rows.map(({ inkName, colorFamily }) => ({ inkName, colorFamily }));
+  assert.deepEqual(visible.map(row => row.inkName), items.map(item => item.inkName));
+  // The contract orders by ink name. Compare the families of tied names as a set of rows.
+  const sorted = list => list.map(({ inkName, colorFamily }) => JSON.stringify([inkName, colorFamily])).sort();
+  assert.deepEqual(sorted(visible), sorted(items));
+}
+
+const fixed = {
+  black: "#1c1c1e", blue: "#1e3a8a", "blue-black": "#232a4d", brown: "#6b4a32", green: "#2e6b46",
+  grey: "#5a5a5e", gray: "#5a5a5e", orange: "#c05a1e", pink: "#b0507a", purple: "#5b3a72",
+  red: "#9e2b25", teal: "#1f6b6b", yellow: "#a8801f",
+};
+const fallbackNotice = "The family color palette is full. Unassigned ink names use neutral text.";
+const legacy = { inkName: "Legacy coral", colorFamily: "coral" };
+const fillFamilies = ["constructor", "__proto__", ...Array.from({ length: 20 }, (_, i) => `test family ${i}`)];
+
+const root = await mkdtemp(join(tmpdir(), "swatch-family-colors-"));
+let browser;
+try {
+  browser = await chromium.launch({
+    chromiumSandbox: true,
+    channel: process.env.APP_ENGINE_BROWSER_CHANNEL || undefined,
+    timeout: 15_000,
+    args: [
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--disable-background-networking",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    ],
+  });
+  await withSwatches(browser, candidate, join(root, "fresh"), async app => {
+    const { page } = app;
+    assert.deepEqual(await app.list(), []);
+    assert.deepEqual(await displayed(page, app.baseURL), []);
+    for (const family of Object.keys(fixed).reverse()) await app.add(`Z ${family}`, family);
+    await app.add("Uppercase family", "Blue");
+    await app.add("River Ink", "blue");
+    await app.add("River Ink", "red");
+    await app.replay("River Ink", "red");
+    await Promise.all([app.add("Fresh coral", "coral"), app.add("Fresh carmine", "carmine")]);
+    const rows = await displayed(page, app.baseURL);
+    assert.deepEqual(rows.map(row => row.inkName), [
+      "Fresh carmine", "Fresh coral", "River Ink", "River Ink", "Uppercase family",
+      ...Object.keys(fixed).sort().map(family => `Z ${family}`),
+    ]);
+    for (const row of rows.filter(row => Object.hasOwn(fixed, row.colorFamily.toLowerCase()))) {
+      assert.equal(row.color, fixed[row.colorFamily.toLowerCase()], row.colorFamily);
+    }
+    const items = await app.list();
+    expectSameListing(rows, items);
+    assert.deepEqual(items.filter(row => row.inkName === "River Ink").map(row => row.colorFamily).sort(), ["blue", "red"]);
+    assert.notEqual(rows[0].color, rows[1].color);
+    console.log("PASS Fresh log, named colors, distinct colliding families and append replay");
+  });
+
+  const used = join(root, "used");
+  await withSwatches(browser, base, used, async app => {
+    await app.add(legacy.inkName, legacy.colorFamily);
+    await app.add("Legacy carmine", "carmine");
+    const rows = await displayed(app.page, app.baseURL);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows.map(row => row.color), ["#29259d", "#29259d"], "Archived package reproduces the color collision");
+  });
+  const previous = await storedSwatches(used);
+  let expectedAfterRestart;
+  await withSwatches(browser, candidate, used, async app => {
+    const { page } = app;
+    await app.replay(legacy.inkName, legacy.colorFamily);
+    const migrated = await displayed(page, app.baseURL);
+    assert.deepEqual(await app.list(), [{ inkName: "Legacy carmine", colorFamily: "carmine" }, legacy]);
+    expectSameListing(migrated, await app.list());
+    assert.notEqual(migrated[0].color, migrated[1].color, "Separate colors for the two legacy families");
+    await app.add("Case variation", "CORAL");
+    const rows = await displayed(page, app.baseURL);
+    assert.equal(rows[0].color, migrated[1].color, "CORAL must reuse the earlier coral color");
+    assert.deepEqual(rows.slice(1), migrated);
+
+    for (const family of fillFamilies) await app.add(family, family);
+    const full = await displayed(page, app.baseURL);
+    const colors = new Set(full.filter(row => row.inkName !== "Case variation").map(row => row.color));
+    assert.equal(colors.size, 24, "24 unique unlisted family colors");
+    for (const color of Object.values(fixed)) assert.ok(!colors.has(color), `Named color ${color} stays reserved`);
+    assert.ok(!colors.has("#3f3f46"), "The unassigned text color stays reserved");
+    assert.equal(await page.getByText(fallbackNotice, { exact: true }).count(), 0);
+
+    await app.add("Overflow ink", "beyond capacity");
+    await app.add("Existing family after capacity", "cOrAl");
+    await app.add("Named family after capacity", "blue");
+    expectedAfterRestart = await displayed(page, app.baseURL);
+    const byName = new Map(expectedAfterRestart.map(row => [row.inkName, row]));
+    assert.equal(byName.get("Overflow ink")?.color, "#3f3f46");
+    assert.equal(byName.get("Existing family after capacity")?.color, migrated[1].color);
+    assert.equal(byName.get("Named family after capacity")?.color, fixed.blue);
+    assert.equal(await page.getByText(fallbackNotice, { exact: true }).isVisible(), true);
+    for (const row of full) assert.deepEqual(byName.get(row.inkName), row);
+    expectSameListing(expectedAfterRestart, await app.list());
+    console.log("PASS Full palette preserves assignments and continues appending swatches");
+  });
+  const ids = new Set(previous.map(row => row.id));
+  assert.deepEqual((await storedSwatches(used)).filter(row => ids.has(row.id)), previous);
+  await withSwatches(browser, candidate, used, async app => {
+    const { page } = app;
+    assert.deepEqual(await displayed(page, app.baseURL), expectedAfterRestart);
+    assert.equal(await page.getByText(fallbackNotice, { exact: true }).isVisible(), true);
+    expectSameListing(expectedAfterRestart, await app.list());
+  });
+  console.log("PASS Upgrade and restart preserve earlier record IDs, details and assigned colors");
+} finally {
+  try {
+    await browser?.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}

@@ -243,6 +243,23 @@ Deploy the base to a fresh app ID and [log the three workout sets](#run-the-work
 
 The upgraded app shows the same history, weights and total. The new table lists one working set each for squat and row. Call `weeklyTotals` over MCP for 2026-11-30 and check `structuredContent` for `{"workingSets":2,"workingSetsByExercise":{"squat":1,"row":1}}`. While the update is serving, repeat the conditional deployment with the old base and confirm the conflict names the running revision. Restart with ordinary deployment of the new revision and check the history and breakdown again.
 
+### Reproduce the Ink Swatch Log color fix
+
+Use the [generation prerequisites](#generate-and-verify-a-package), Chromium from `npx playwright install --only-shell chromium`, and `sqlite3` with JSON support. The scripted revision uses the archived passing package and source from the December 3 Hermes hand test. No model provider is needed.
+
+From the repository root, set `archived_state` to the state directory holding that build and `base_id` to the build ID from the private archive. Copy its build artifacts into a fresh state directory and run the revision. The runner creates its own disposable swatches.
+
+```sh
+: "${base_id:?Set base_id to the build ID from the private archive}"
+trial_state="$(mktemp -d "${TMPDIR:-/tmp}/ink-swatch-colors.XXXXXX")"
+mkdir "$trial_state/builds"
+cp -R "$archived_state/builds/$base_id" "$trial_state/builds/"
+node examples/ink-swatch-log/revisions/family-colors/revise.mjs "$trial_state" "rev-$base_id" \
+  > "$trial_state/update.json"
+```
+
+A passing result records the tested `revisionId` and three `PASS` lines in `verification.stdout`. The checks cover the named colors, duplicate names, a restart and upgrade with original record IDs, and the palette limit. The browser shows a notice when an unlisted family has no assignment after all 24 colors are taken. For a managed app on this exact base, the same build command can use its original state directory to publish a compatible revision. Apply it separately with `deploy_app` and `expectedBase` set to the live base.
+
 ## Serve builds over MCP
 
 Use macOS with `/usr/bin/sandbox-exec`, Node.js 22.13+ with npm, Python 3.8+, writable temporary storage, and `openspec` on `PATH`. Run `npm ci` at the repository root and configure a model provider in an ignored environment file. Generation uses curl to fetch pinned runtime assets unless you supply `APP_ENGINE_RUNTIME_ASSETS`. For specs with browser scenarios, also run `npx playwright install --only-shell chromium` from the repository root. [Provider configuration and runtime assets](#generate-and-verify-a-package)
@@ -362,6 +379,7 @@ openspec validate revise-used-app --type change --strict --no-interactive
 openspec validate serve-agent-apps --type change --strict --no-interactive
 (cd examples/workout-tracker && openspec validate workout-tracking --type spec --strict --no-interactive)
 (cd examples/workout-tracker/revisions/by-exercise && openspec validate workout-tracking --type spec --strict --no-interactive)
+(cd examples/ink-swatch-log/revisions/family-colors && openspec validate ink-swatch-log --type spec --strict --no-interactive)
 ```
 
 The example has its own OpenSpec root so it can be submitted as input to the engine. These checks validate the documents' structure. The milestones add executable checks against a running package. [OpenSpec CLI](https://github.com/Fission-AI/OpenSpec/blob/main/docs/cli.md)
