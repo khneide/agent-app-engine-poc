@@ -173,15 +173,17 @@ Run the deterministic suite after also preparing the workout reference. This sui
 node --test engine/*.test.mjs acceptance/workout-tracker/*.test.mjs
 ```
 
-For the opt-in live run, start oMLX with Qwen3.8 available through its local OpenAI-compatible endpoint. In an ignored `.env.milestone3.local` file, set the model ID reported by your server and add its API key. [oMLX setup](https://github.com/jundot/omlx#getting-started)
+For the opt-in live run, start oMLX with a model that supports tool calls. In the ignored `.env.milestone3.local` file, set `APP_ENGINE_MODEL` to the exact ID advertised by `GET /v1/models` and add your oMLX API key. The example uses Qwen4. [oMLX setup](https://github.com/jundot/omlx#getting-started)
 
 ```dotenv
 APP_ENGINE_PROVIDER=omlx
-APP_ENGINE_MODEL=Qwen3.8-27B-4bit
+APP_ENGINE_MODEL=Qwen4-35B-A3B-oQ4e-mtp
 APP_ENGINE_MODEL_BASE_URL=http://127.0.0.1:8000/v1
 APP_ENGINE_MODEL_REASONING_EFFORT=high
 OMLX_API_KEY=
 ```
+
+After changing the model, restart the service with the same `--state-dir`. New builds use the selected model for verification planning, implementation planning, coding, and repair. Existing deployments continue to use their verified packages.
 
 The engine also accepts `APP_ENGINE_PROVIDER=openai`, a model with tool support in `APP_ENGINE_MODEL`, and `OPENAI_API_KEY`. The OpenAI provider sends the build inputs to the OpenAI API.
 
