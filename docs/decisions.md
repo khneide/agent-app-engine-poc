@@ -26,6 +26,9 @@
 
 ## Proposed implementation choices
 
+- Accept multiple behavioral requirements formats through format adapters that produce a canonical requirements model. Preserve the original submission for traceability. OpenSpec remains the default for existing clients. This lets the client and engine adopt a new format independently of MCP, A2A, and the build workflow. [Working design](engine-design.md#requirements-formats)
+- Integrate specialist-authored domain specs into a versioned specification baseline before implementation. A coordinator reviews cross-domain scenarios alongside deterministic contract checks so individually valid specs can be corrected when they disagree. [Specification integration](engine-design.md#specification-integration)
+
 - For milestone 4, seed the builder from the named revision's passing source snapshot and give the independent runner both packages. A fresh installation can pass even when a candidate loses access to existing records. [Update design](../openspec/changes/revise-used-app/design.md)
 - Start with a hand-authored acceptance runner and a known-good reference app. Keep verification independent of code generation. Automatic conversion of arbitrary scenarios into executable checks is a separate experiment.
 - Reuse the same checked package for preview and deployment, with a disposable data directory for the preview. The client decides when a user sees a preview and when to deploy.

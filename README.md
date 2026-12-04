@@ -14,6 +14,7 @@ Milestone 3 generated a workout revision that passed the independent browser and
 | --- | --- |
 | [PoC brief](docs/poc.md) | What are we trying to prove, and what would count as success? |
 | [Decision log](docs/decisions.md) | Which choices are settled, proposed for the trial, or deferred? |
+| [Working engine design](docs/engine-design.md) | How would the agent-facing factory work, and which design choices are still open? |
 | [Development process](docs/development.md) | What should we build first, and how will we verify each milestone? |
 | [Engine OpenSpec](openspec/specs/app-build/spec.md) | What behavior does the build service owe its callers? |
 | [Workout app OpenSpec](examples/workout-tracker/openspec/specs/workout-tracking/spec.md) | What does an example caller actually submit? |
