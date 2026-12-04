@@ -17,7 +17,9 @@ Use assert-color on the visible text that is meant to render in the specified co
 
 Use assert-table for row contents, their associations, order, and cardinality. Put the associated cell values together in the same expected row. Name the table by its accessible name if the spec declares one or the page has multiple tables. Use equals for exact cardinality and order. An empty listing uses equals with rows: []. Set allowMissing to true only when the empty rendering may omit the table. On structured object assertions contains checks a subset of properties. For arrays and table rows contains expects each whole expected element, accounting for duplicates. Visible text assertions can check labels and empty-state messages. The browserObservations attached to some scenarios point out required outcome assertions.
 
-An update still needs ordinary checks for behaviors that do not require upgrade setup. The engine reuses retainedChecks automatically for earlier behavior. If an applicable base scenario has no retained ordinary check, or its retained checks lack a required browser observation, include a baseChecks entry using its base scenario ID, or cover its unchanged expectation in a revised scenario. List each explicitly changed prior expectation in baseChanges, using its base ID, the revised scenario ID, and the reason anchored to the revised spec. Keep every other base expectation.`;
+An update still needs ordinary checks for behaviors that do not require upgrade setup. The engine reuses retainedChecks automatically for earlier behavior. Retained checks cover a submitted scenario automatically when the requirement title, scenario name, and scenario body all match. Give each reworded scenario an explicit check or transition under its submitted ID. If an applicable base scenario has no retained ordinary check, or its retained checks lack a required browser observation, include a baseChecks entry using its base scenario ID, or cover its unchanged expectation in a revised scenario. List each explicitly changed prior expectation in baseChanges, using its base ID, the revised scenario ID, and the reason anchored to the revised spec. Keep every other base expectation.
+
+If correction is supplied, fix the listed diagnostic issues in previousDraft and return a complete plan. Match any relatedBaseScenarios IDs to base.scenarios to find their retainedChecks. A related scenario can suggest steps for the submitted wording. Confirm that the steps verify the submitted outcome before using them under its scenario ID. Keep valid checks and transitions from the previous draft.`;
 
 export function createMastraVerificationPlanner(options) {
   const { config, model } = createMastraModel(options);
@@ -31,8 +33,10 @@ export function createMastraVerificationPlanner(options) {
   const agent = mastra.getAgent("verifier");
   return {
     identity: { provider: config.provider, model: config.model, settings: config.recordedSettings },
-    async plan(input) {
+    async plan(input, { elapsedMs = 0 } = {}) {
       const schema = input.base ? revisionVerificationPlanSchema : verificationPlanSchema;
+      const totalMs = config.stages.plan.totalMs - elapsedMs;
+      if (totalMs <= 0) throw new Error("The verification planning deadline expired before correcting the rejected plan.");
       let result;
       try {
         result = await agent.generate(JSON.stringify(input), {
@@ -40,7 +44,7 @@ export function createMastraVerificationPlanner(options) {
           structuredOutput: { schema, jsonPromptInjection: "system", errorStrategy: "strict" },
           providerOptions: config.providerOptions,
           modelSettings: {
-            ...config.modelSettings, timeout: { ...config.modelSettings.timeout, totalMs: config.stages.plan.totalMs },
+            ...config.modelSettings, timeout: { ...config.modelSettings.timeout, totalMs },
           },
         });
       } catch (error) {

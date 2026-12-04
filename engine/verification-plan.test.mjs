@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -95,7 +95,7 @@ test("the verifier receives the exact accepted spec and freezes checks before pr
   await assert.rejects(readFrozenChecks(buildDir, checkIdentity), /differ from their recorded digest/);
 });
 
-test("ambiguous and unsupported outcomes are inspectable without starting the builder", async t => {
+test("valid terminal outcomes stop immediately and invalid drafts exhaust the correction budget before builder work", async t => {
   for (const outcome of [
     { status: "needs-clarification", scenario: "S2", question: "Which amount should be shown after recounting?" },
     { status: "unsupported", scenario: "S2", reason: "The requested screen-reader audio is unavailable to the browser interpreter." },
@@ -105,8 +105,9 @@ test("ambiguous and unsupported outcomes are inspectable without starting the bu
     await t.test(outcome.status + " " + (outcome.question ?? outcome.reason ?? outcome.checks.length), async t => {
       const { stateDir, specPath } = await fixture(t);
       const builder = { get identity() { assert.fail("The builder should not start"); } };
+      const requests = [];
       const result = await generatePackage({
-        stateDir, specPath, builder, verificationPlanner: { plan: () => outcome },
+        stateDir, specPath, builder, verificationPlanner: { plan(input) { requests.push(input); return outcome; } },
       });
       assert.equal(result.stage, "verification-planning", JSON.stringify(result));
       assert.equal(result.revisionId, undefined);
@@ -122,8 +123,52 @@ test("ambiguous and unsupported outcomes are inspectable without starting the bu
         }]);
       }
       if (outcome.checks?.length === 1) assert.match(result.message, /does not cover scenario View a saved part/);
-      await assert.rejects(access(join(buildDirectory(stateDir, result.buildId), "workspace")), { code: "ENOENT" });
+      const buildDir = buildDirectory(stateDir, result.buildId);
+      const evidenceDir = join(buildDir, "verification-planning");
+      assert.equal(requests[0].correction, undefined);
+      if (outcome.status === "planned") {
+        assert.equal(requests.length, 2);
+        assert.deepEqual(requests[1].correction, { previousDraft: outcome, diagnostics: result.diagnostics });
+        assert.deepEqual((await readdir(evidenceDir)).sort(), ["rejected-1.json", "rejected-2.json"]);
+        for (const number of [1, 2]) {
+          const path = join(evidenceDir, `rejected-${number}.json`);
+          assert.deepEqual(JSON.parse(await readFile(path)), requests[1].correction);
+          assert.equal((await stat(path)).mode & 0o777, 0o600);
+        }
+        assert.equal((await stat(evidenceDir)).mode & 0o777, 0o700);
+      } else {
+        assert.equal(requests.length, 1);
+        await assert.rejects(access(evidenceDir), { code: "ENOENT" });
+      }
+      await assert.rejects(access(join(buildDir, "workspace")), { code: "ENOENT" });
+      await assert.rejects(access(join(buildDir, "checks.json")), { code: "ENOENT" });
       assert.deepEqual(await inspectBuild({ stateDir, buildId: result.buildId }), result);
+    });
+  }
+});
+
+test("a provider failure stops planning and keeps its diagnostic even after a rejected draft", async t => {
+  const failure = "omlx model request failed: server unavailable";
+  for (const rejectFirst of [false, true]) {
+    await t.test(rejectFirst ? "on correction" : "on initial planning", async t => {
+      const { stateDir, specPath } = await fixture(t);
+      let requests = 0;
+      const result = await generatePackage({
+        stateDir, specPath,
+        builder: { get identity() { assert.fail("The builder should not start"); } },
+        verificationPlanner: { plan() {
+          requests += 1;
+          if (rejectFirst && requests === 1) return { status: "planned", checks: [empty] };
+          throw new Error(failure);
+        } },
+      });
+      assert.equal(result.status, "failed");
+      assert.equal(result.stage, "verification-planning");
+      assert.equal(result.message, failure);
+      assert.equal(requests, rejectFirst ? 2 : 1);
+      const path = join(buildDirectory(stateDir, result.buildId), "verification-planning");
+      if (rejectFirst) assert.deepEqual(await readdir(path), ["rejected-1.json"]);
+      else await assert.rejects(access(path), { code: "ENOENT" });
     });
   }
 });
@@ -151,11 +196,13 @@ The browser page SHALL show the samples, their color, and their family.
 - **THEN** the page shows no sample rows
 `;
   const { stateDir, specPath } = await fixture(t, submission);
+  let correction;
   const result = await generatePackage({
     stateDir, specPath,
     builder: { get identity() { assert.fail("The builder should not start"); } },
     verificationPlanner: {
-      plan({ scenarios }) {
+      plan({ scenarios, correction: retry }) {
+        correction = retry;
         assert.equal(scenarios[0].browserObservations.length, 2);
         assert.equal(scenarios[1].browserObservations.length, 1);
         return {
@@ -172,12 +219,15 @@ The browser page SHALL show the samples, their color, and their family.
   assert.equal(result.stage, "verification-planning");
   assert.equal(result.revisionId, undefined);
   const [colors, rows, emptyRows] = result.diagnostics;
+  assert.deepEqual(correction.diagnostics, result.diagnostics);
   assert.equal(colors.code, "missing-browser-assertion");
+  assert.equal(colors.scenarioId, "S1");
   assert.equal(colors.scenario, "View the populated listing");
   assert.match(colors.message, /assert-color.*rgb\(25, 110, 70\)/);
   assert.equal(rows.scenario, "View the populated listing");
   assert.match(rows.message, /assert-table.*exactly 3 data rows.*specified row order.*associated values/);
   assert.equal(emptyRows.scenario, "View the empty listing");
+  assert.equal(emptyRows.scenarioId, "S2");
   assert.match(emptyRows.message, /assert-table.*exactly 0 data rows/);
   const buildDir = buildDirectory(stateDir, result.buildId);
   await assert.rejects(access(join(buildDir, "workspace")), { code: "ENOENT" });
@@ -276,8 +326,13 @@ test("an oMLX plan can finish beyond the HTTP client's header timeout and still 
     fetch: (url, options) => fetch(url, { dispatcher: httpClient, ...options }),
   });
   const input = { spec, scenarios: extractScenarios(spec) };
-  assert.deepEqual(await makePlanner(10_000).plan(input), plan);
+  const planner = makePlanner(10_000);
+  const planningBudget = planner.identity.settings.stages.plan.totalMs;
+  assert.deepEqual(await planner.plan(input), plan);
   await assert.rejects(makePlanner(100).plan(input), /model request/);
+  const correction = { previousDraft: { status: "planned", checks: [empty] }, diagnostics: [] };
+  await assert.rejects(planner.plan({ ...input, correction }, { elapsedMs: planningBudget - 100 }), /model request/);
+  await assert.rejects(planner.plan({ ...input, correction }, { elapsedMs: planningBudget }), /planning deadline expired/);
 });
 
 test("the Mastra verifier requires a transition in a planned revision response", async () => {
@@ -346,7 +401,7 @@ test("update checks preserve retained expectations and require a candidate obser
   assert.equal(result.checks.baseCheckDigest, initial.checks.digest);
 
   const broken = await fixture(t, changed);
-  await assert.rejects(deriveVerification({
+  const rejected = await deriveVerification({
     buildDir: broken.root, base,
     planner: { plan: () => ({
       status: "planned", checks: [], baseChanges: [changedExpectation], transitions: [{
@@ -355,7 +410,10 @@ test("update checks preserve retained expectations and require a candidate obser
         candidateSteps: [{ action: "assert-result", result: "created", comparison: "equals", expected: "M6 nut" }],
       }],
     }) },
-  }), /needs an operation call against the current process/);
+  });
+  assert.equal(rejected.status, "failed");
+  assert.equal(rejected.diagnostics[0].scenarioId, "S2");
+  assert.match(rejected.message, /needs an operation call against the current process/);
 
   const later = await fixture(t, changed);
   const again = await deriveVerification({

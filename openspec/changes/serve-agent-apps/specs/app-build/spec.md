@@ -18,7 +18,8 @@ For a new public build the service SHALL require only the behavioral OpenSpec. A
 - **GIVEN** the operator selects oMLX and leaves the output-token, thinking, and time budgets unset
 - **WHEN** the service starts verification planning
 - **THEN** the planner allows one hour per model call and ninety minutes for the planning stage
-- **AND** the call requests up to 32,768 output tokens and lets the model allocate them between reasoning and its response
+- **AND** each call requests up to 32,768 output tokens and lets the model allocate them between reasoning and its response
+- **AND** a correction call shares the remaining time for the planning stage
 - **AND** the build records the effective output and time limits with the verification planner settings
 
 #### Scenario: The verifier cannot exercise a requirement
@@ -28,8 +29,8 @@ For a new public build the service SHALL require only the behavioral OpenSpec. A
 
 #### Scenario: A proposed plan omits a submitted scenario
 - **WHEN** the verifier planner returns a plan that leaves a submitted scenario without an observable check
-- **THEN** the build fails during verification planning and identifies the missing scenario
-- **AND** the builder receives neither a workspace nor a passing revision
+- **THEN** the service keeps the rejected draft with the build and prompts the verifier planner once with the missing scenario and any relevant retained check references
+- **AND** if validation still fails, the build reports the remaining issues before opening a builder workspace or publishing a revision
 
 #### Scenario: A candidate implements an operation with the wrong effect
 - **GIVEN** a scenario requires a written record to appear exactly once after restart

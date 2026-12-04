@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,8 +12,9 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { addWorkoutBreakdown, writeWorkoutSource } from "../acceptance/workout-tracker/generation-fixture.mjs";
-import { recordSubmission } from "./build.mjs";
+import { buildDirectory, recordSubmission } from "./build.mjs";
 import { startAppService } from "./service.mjs";
+import { readFrozenChecks } from "./verification-plan.mjs";
 
 const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 const serviceModule = new URL("./service.mjs", import.meta.url).href;
@@ -34,7 +35,8 @@ The app SHALL expose the MCP read operation weeklyTotals with weekStarting as an
 - **THEN** the browser shows "No sets logged this week."
 - **AND** the operation returns workingSets equal to 0
 `;
-const revisedSpec = `${spec}
+const revisedSpec = `${spec.replace("A new week has no entries", "An empty week has no entries")
+  .replace("the operation returns workingSets equal to 0", "the operation reports 0 working sets")}
 ### Requirement: Report working sets per exercise
 The app SHALL also expose workingSetsByExercise in weeklyTotals, including existing working sets.
 
@@ -101,16 +103,33 @@ async function startProcess(t, root, args) {
   return { child, exited, url: result.url };
 }
 
-test("MCP submissions survive disconnects, enforce durable request identity and publish the checked revision", {
+test("MCP submissions survive disconnects and correct an incomplete revision plan under the accepted build ID", {
   skip: process.platform !== "darwin" && "generated execution requires the macOS sandbox",
 }, async t => {
   const { stateDir } = await fixture(t);
   const { promise: gate, resolve: proceed } = Promise.withResolvers();
+  const { promise: correctionGate, resolve: correct } = Promise.withResolvers();
+  const { promise: correctionRequested, resolve: observeCorrection } = Promise.withResolvers();
   const submitted = spec.replaceAll("\n", "\r\n");
+  const incomplete = { status: "planned", checks: [], transitions: [{
+    scenario: "S2",
+    baseSteps: [
+      { action: "open", path: `/?weekStarting=${weekStarting}` },
+      { action: "fill", label: "Date", value: "2026-12-01" },
+      { action: "fill", label: "Exercise", value: "bench press" },
+      { action: "fill", label: "Repetitions", value: "5" },
+      { action: "select", label: "Set type", option: "Working" },
+      { action: "click", role: "button", name: "Log set" },
+      { action: "assert-text", role: "status", name: "Working sets", comparison: "equals", expected: "1" },
+    ],
+    candidateSteps: [readTotal, {
+      action: "assert-result", path: ["workingSetsByExercise"], comparison: "equals", expected: { "bench press": 1 },
+    }],
+  }] };
   let plans = 0;
   const options = {
     stateDir, port: 0, maxRepairs: 0,
-    verificationPlanner: { async plan({ spec, base }) {
+    verificationPlanner: { async plan({ spec, base, correction }) {
       plans += 1;
       if (!base) {
         assert.equal(spec, submitted);
@@ -120,21 +139,10 @@ test("MCP submissions survive disconnects, enforce durable request identity and 
       assert.equal(spec, revisedSpec);
       assert.equal(base.spec, submitted);
       assert.deepEqual(base.scenarios[0].retainedChecks, [freshCheck.steps]);
-      return { status: "planned", checks: [freshCheck], transitions: [{
-        scenario: "S2",
-        baseSteps: [
-          { action: "open", path: `/?weekStarting=${weekStarting}` },
-          { action: "fill", label: "Date", value: "2026-12-01" },
-          { action: "fill", label: "Exercise", value: "bench press" },
-          { action: "fill", label: "Repetitions", value: "5" },
-          { action: "select", label: "Set type", option: "Working" },
-          { action: "click", role: "button", name: "Log set" },
-          { action: "assert-text", role: "status", name: "Working sets", comparison: "equals", expected: "1" },
-        ],
-        candidateSteps: [readTotal, {
-          action: "assert-result", path: ["workingSetsByExercise"], comparison: "equals", expected: { "bench press": 1 },
-        }],
-      }] };
+      if (!correction) return incomplete;
+      observeCorrection(correction);
+      await correctionGate;
+      return { ...incomplete, checks: [freshCheck] };
     } },
     builder: {
       identity: { provider: "scripted", model: "workout" },
@@ -150,7 +158,7 @@ test("MCP submissions survive disconnects, enforce durable request identity and 
     },
   };
   const service = await startAppService(options);
-  t.after(async () => { proceed(); await service.close(); });
+  t.after(async () => { proceed(); correct(); await service.close(); });
   const first = await connect(t, service.url);
   const second = await connect(t, service.url);
   const request = { spec: submitted, requestId: "lost-submission" };
@@ -184,14 +192,46 @@ test("MCP submissions survive disconnects, enforce durable request identity and 
   const update = await call(client, "submit_build", updateRequest);
   assert.equal(update.status, "accepted");
   assert.equal(update.baseRevisionId, published.revisionId);
+  const correction = await Promise.race([
+    correctionRequested,
+    delay(5_000, undefined, { ref: false }).then(() => assert.fail("Verification planning did not request a correction.")),
+  ]);
+  assert.deepEqual(correction, {
+    previousDraft: incomplete,
+    diagnostics: [{
+      code: "missing-scenario-coverage", scenarioId: "S1", scenario: "An empty week has no entries",
+      message: "Acceptance plan does not cover scenario An empty week has no entries. Add a check or transition for S1.",
+      relatedBaseScenarios: [{ scenarioId: "B1", name: "A new week has no entries", retainedCheckCount: 1 }],
+    }],
+  });
+  const buildDir = buildDirectory(stateDir, update.buildId);
+  const correcting = await call(client, "get_build", { buildId: update.buildId, includeSpec: true });
+  assert.equal(correcting.stage, "verification-planning");
+  assert.equal(correcting.status, "generating");
+  assert.equal(correcting.spec, revisedSpec);
+  assert.equal(correcting.checks, undefined);
+  assert.equal(correcting.diagnostics, undefined);
+  assert.equal(correcting.correction, undefined);
+  assert.deepEqual(await call(client, "submit_build", updateRequest), { buildId: update.buildId, status: "generating" });
+  assert.deepEqual(JSON.parse(await readFile(join(buildDir, "verification-planning", "rejected-1.json"))), correction);
+  await assert.rejects(access(join(buildDir, "workspace")), { code: "ENOENT" });
+  await assert.rejects(access(join(buildDir, "checks.json")), { code: "ENOENT" });
+  correct();
   const revised = await untilBuild(client, update.buildId, complete, true);
   assert.equal(revised.status, "passed", revised.message ?? revised.verification?.stderr);
+  assert.equal(revised.revisionId, `rev-${update.buildId}`);
   assert.equal(revised.baseRevisionId, published.revisionId);
   assert.equal(revised.spec, revisedSpec);
   assert.equal(revised.interfaceChanges, "Add workingSetsByExercise.");
   assert.equal(revised.migration, "Use the existing collections.");
+  assert.equal(revised.correction, undefined);
+  assert.equal(revised.checks.digest, revised.verification.checkDigest);
+  assert.equal(revised.checks.baseCheckDigest, published.checks.digest);
+  const frozen = await readFrozenChecks(buildDir, revised.checks);
+  assert.deepEqual(frozen.cases.map(({ scenario }) => scenario.id), ["S1", "B1", "S2"]);
+  assert.deepEqual(frozen.cases[1].steps, freshCheck.steps);
   assert.equal(revised.verification.scenarios.find(scenario => scenario.phase === "transition").status, "passed");
-  assert.equal(plans, 2);
+  assert.equal(plans, 3);
 });
 
 test("invalid and ambiguous specs receive actionable outcomes before builder work", async t => {

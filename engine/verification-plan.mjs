@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { browserOutcomes, hexColor } from "./verification-browser-outcomes.mjs";
@@ -48,6 +48,7 @@ const steps = z.array(step).min(1).max(100);
 const fresh = z.strictObject({ scenario: id, steps });
 const transition = z.strictObject({ scenario: id, baseSteps: steps, candidateSteps: steps });
 const transitions = z.array(transition).max(100);
+const maxPlanningAttempts = 2;
 
 const planned = z.strictObject({
   status: z.literal("planned"),
@@ -121,20 +122,35 @@ function coversOutcome(steps) {
   return steps.some(({ action, expectError }) => action.startsWith("assert-") || (action === "call" && expectError));
 }
 
+class PlanRejection extends Error {
+  constructor(diagnostics) {
+    super(diagnostics.map(({ message }) => message).join("\n"));
+    this.diagnostics = diagnostics;
+  }
+}
+
+function scenarioDiagnostic(code, scenario, message) {
+  return { code, scenarioId: scenario.id, scenario: scenario.name, message };
+}
+
+function rejectScenarioCheck(scenario, detail) {
+  throw new PlanRejection([scenarioDiagnostic("invalid-scenario-check", scenario, `${scenario.name}: ${detail}`)]);
+}
+
 function validateSteps(steps, scenario, flow = { saved: new Map(), called: false, page: false, generation: 0 }) {
   for (const step of steps) {
     if (step.action === "call") {
       for (const { result } of step.fromResults ?? []) {
-        if (!flow.saved.has(result)) throw new Error(`${scenario.name}: no earlier call saved result ${result}.`);
+        if (!flow.saved.has(result)) rejectScenarioCheck(scenario, `no earlier call saved result ${result}.`);
       }
       if (step.saveAs) {
-        if (flow.saved.has(step.saveAs)) throw new Error(`${scenario.name}: duplicate result name ${step.saveAs}.`);
+        if (flow.saved.has(step.saveAs)) rejectScenarioCheck(scenario, `duplicate result name ${step.saveAs}.`);
         flow.saved.set(step.saveAs, flow.generation);
       }
       flow.called = true;
     } else if (step.action === "assert-result") {
       if (step.result ? flow.saved.get(step.result) !== flow.generation : !flow.called) {
-        throw new Error(`${scenario.name}: a result assertion needs an operation call against the current process.`);
+        rejectScenarioCheck(scenario, "a result assertion needs an operation call against the current process.");
       }
     } else if (step.action === "open") {
       flow.page = true;
@@ -143,7 +159,7 @@ function validateSteps(steps, scenario, flow = { saved: new Map(), called: false
       flow.called = false;
       flow.generation += 1;
     } else if (!flow.page) {
-      throw new Error(`${scenario.name}: ${step.action} needs an open browser page.`);
+      rejectScenarioCheck(scenario, `${step.action} needs an open browser page.`);
     }
   }
   return flow;
@@ -151,7 +167,7 @@ function validateSteps(steps, scenario, flow = { saved: new Map(), called: false
 
 function freshCase(scenario, steps, inherited = false) {
   validateSteps(steps, scenario);
-  if (!coversOutcome(steps)) throw new Error(`${scenario.name}: specify an observable assertion.`);
+  if (!coversOutcome(steps)) rejectScenarioCheck(scenario, "specify an observable assertion.");
   return { scenario, steps, ...(inherited && { inherited: true }) };
 }
 
@@ -169,7 +185,11 @@ function baseScenarios(base, retained) {
 
 function scenarioById(scenarios, id) {
   const scenario = scenarios.find(item => item.id === id);
-  if (!scenario) throw new Error(`Acceptance plan references unknown scenario ${id}.`);
+  if (!scenario) {
+    throw new PlanRejection([{
+      code: "unknown-scenario", scenarioId: id, message: `Acceptance plan references unknown scenario ${id}.`,
+    }]);
+  }
   return scenario;
 }
 
@@ -184,31 +204,31 @@ function missingBrowserOutcomes(scenario, steps) {
 
 function buildCases(plan, scenarios, prior) {
   const cases = plan.checks.map(({ scenario, steps }) => freshCase(scenarioById(scenarios, scenario), steps));
+  const replaced = new Set();
   const changes = (plan.baseChanges ?? []).map(change => {
     const { retainedChecks, ...baseScenario } = scenarioById(prior, change.baseScenario);
     const scenario = scenarioById(scenarios, change.scenario);
     if (scenarios.some(item => sameScenario(item, baseScenario))) {
-      throw new Error(`Acceptance plan cannot replace an unchanged base scenario: ${baseScenario.name}.`);
+      rejectScenarioCheck(baseScenario, "reuse the unchanged base scenario.");
     }
+    if (replaced.has(baseScenario.id)) rejectScenarioCheck(baseScenario, "replace the base expectation only once.");
+    replaced.add(baseScenario.id);
     return { baseScenario, scenario, reason: change.reason };
   });
-  if (new Set(changes.map(change => change.baseScenario.id)).size !== changes.length) {
-    throw new Error("Acceptance plan replaces the same base scenario more than once.");
-  }
 
   for (const { scenario, steps } of plan.baseChecks ?? []) {
     const { retainedChecks, ...baseScenario } = scenarioById(prior, scenario);
-    if (changes.some(change => change.baseScenario.id === scenario)) {
-      throw new Error(`Acceptance plan replaces and also tests the prior expectation for ${baseScenario.name}.`);
+    if (replaced.has(scenario)) {
+      rejectScenarioCheck(baseScenario, "remove the separate base check for this replaced expectation.");
     }
     if (retainedChecks.length && !missingBrowserOutcomes(baseScenario, retainedChecks.flat()).length) {
-      throw new Error(`Reuse the retained checks for ${baseScenario.name}.`);
+      rejectScenarioCheck(baseScenario, "reuse the retained checks.");
     }
     cases.push(freshCase(baseScenario, steps, true));
   }
 
   for (const { retainedChecks, ...scenario } of prior) {
-    if (changes.some(change => change.baseScenario.id === scenario.id)) continue;
+    if (replaced.has(scenario.id)) continue;
     if (retainedChecks.length) {
       const current = scenarios.find(item => sameScenario(item, scenario)) ?? scenario;
       for (const steps of retainedChecks) {
@@ -225,24 +245,25 @@ function buildCases(plan, scenarios, prior) {
     validateSteps(candidateSteps, scenario, { ...flow, page: false, called: false, generation: flow.generation + 1 });
     if (!baseSteps.some(step => (step.action === "click" && step.role === "button")
       || (step.action === "call" && step.effect === "write" && !step.expectError))) {
-      throw new Error(`${scenario.name}: a transition must write data through the base package.`);
+      rejectScenarioCheck(scenario, "a transition must write data through the base package.");
     }
-    if (!coversOutcome(candidateSteps)) throw new Error(`${scenario.name}: assert the outcome after the upgrade.`);
+    if (!coversOutcome(candidateSteps)) rejectScenarioCheck(scenario, "assert the outcome after the upgrade.");
     cases.push({ scenario, baseSteps, candidateSteps });
   }
 
-  for (const scenario of prior) {
-    if (!changes.some(change => change.baseScenario.id === scenario.id)
-        && !cases.some(item => sameScenario(item.scenario, scenario))) {
-      throw new Error(`Acceptance plan must preserve or explicitly replace the base scenario ${scenario.name}.`);
-    }
-  }
-  for (const scenario of scenarios) {
-    if (!cases.some(item => item.scenario.id === scenario.id && sameScenario(item.scenario, scenario))) {
-      throw new Error(`Acceptance plan does not cover scenario ${scenario.name}.`);
-    }
-  }
-  return { cases, changes };
+  const missingBase = prior.filter(scenario => !replaced.has(scenario.id)
+    && !cases.some(item => sameScenario(item.scenario, scenario)));
+  const missingCurrent = scenarios.filter(scenario => !cases.some(item => item.scenario.id === scenario.id
+    && sameScenario(item.scenario, scenario)));
+  const diagnostics = [
+    ...missingBase.map(scenario => scenarioDiagnostic("missing-base-scenario-coverage", scenario,
+      `Acceptance plan must preserve or explicitly replace the base scenario ${scenario.name}.`)),
+    ...missingCurrent.map(scenario => scenarioDiagnostic("missing-scenario-coverage", scenario,
+      `Acceptance plan does not cover scenario ${scenario.name}. Add a check or transition for ${scenario.id}.`)),
+    ...browserDiagnostics(cases, scenarios, prior, changes),
+  ];
+  if (diagnostics.length) throw new PlanRejection(diagnostics);
+  return { status: "planned", cases, changes };
 }
 
 function browserDiagnostics(cases, scenarios, prior, changes) {
@@ -254,27 +275,20 @@ function browserDiagnostics(cases, scenarios, prior, changes) {
   return checked.flatMap(scenario => {
     const steps = cases.filter(item => sameScenario(item.scenario, scenario))
       .flatMap(item => item.steps ?? item.candidateSteps);
-    return missingBrowserOutcomes(scenario, steps).map(outcome => ({
-      code: "missing-browser-assertion",
-      scenario: scenario.name,
-      message: `To verify this scenario, ${outcome.description}.`,
-    }));
+    if (!steps.length) return [];
+    return missingBrowserOutcomes(scenario, steps).map(outcome => scenarioDiagnostic("missing-browser-assertion",
+      scenario, `${scenario.name}: ${outcome.description}.`));
   });
 }
 
-export async function deriveVerification({ buildDir, planner, base }) {
-  const specBytes = await readFile(join(buildDir, "spec.md"));
-  const spec = specBytes.toString("utf8");
-  const scenarios = extractScenarios(spec);
-  const retained = base?.checks && await readFrozenChecks(base.buildDir, base.checks);
-  const prior = baseScenarios(base && { spec: base.spec.toString("utf8") }, retained);
-  const plan = verificationPlanSchema.parse(await planner.plan({
-    spec, scenarios: scenarios.map(withBrowserObservations),
-    ...(base && { base: {
-      spec: base.spec.toString("utf8"), scenarios: prior.map(withBrowserObservations), revisionId: base.revisionId,
-    } }),
-  }));
-
+function validateDraft(draft, scenarios, prior, base) {
+  const parsed = verificationPlanSchema.safeParse(draft);
+  if (!parsed.success) {
+    throw new PlanRejection(parsed.error.issues.map(({ path, message }) => ({
+      code: "invalid-plan-shape", message: path.length ? `${path.join(".")}: ${message}` : message,
+    })));
+  }
+  const plan = parsed.data;
   if (plan.status !== "planned") {
     const scenario = scenarioById([...scenarios, ...prior], plan.scenario);
     if (plan.status === "needs-clarification") {
@@ -286,16 +300,31 @@ export async function deriveVerification({ buildDir, planner, base }) {
       message: `${scenario.name}: ${plan.reason}`,
     };
   }
-  if (base && !plan.transitions?.length) throw new Error("Update verification requires a transition on data created by the base package.");
-  if (!base && plan.transitions?.length) throw new Error("A new build cannot have base-package transitions.");
-  const { cases, changes } = buildCases(plan, scenarios, prior);
-  const diagnostics = browserDiagnostics(cases, scenarios, prior, changes);
-  if (diagnostics.length) {
-    return {
-      status: "failed", diagnostics,
-      message: diagnostics.map(({ scenario, message }) => `${scenario}: ${message}`).join("\n"),
-    };
+  if (base && !plan.transitions?.length) {
+    throw new PlanRejection([{
+      code: "missing-transition", message: "Update verification requires a transition on data created by the base package.",
+    }]);
   }
+  if (!base && plan.transitions?.length) {
+    throw new PlanRejection([{
+      code: "unexpected-transition", message: "A new build cannot have base-package transitions.",
+    }]);
+  }
+  return buildCases(plan, scenarios, prior);
+}
+
+function correctionDiagnostic(diagnostic, scenarios, prior) {
+  const current = scenarios.find(scenario => scenario.id === diagnostic.scenarioId);
+  const named = prior.filter(scenario => scenario.id === diagnostic.scenarioId || scenario.name === current?.name);
+  const related = named.length ? named : prior.filter(scenario => scenario.requirement === current?.requirement);
+  if (!related.length) return diagnostic;
+  const relatedBaseScenarios = related.map(({ id, name, retainedChecks }) => ({
+    scenarioId: id, name, retainedCheckCount: retainedChecks.length,
+  }));
+  return { ...diagnostic, relatedBaseScenarios };
+}
+
+async function freezeChecks({ buildDir, specBytes, base, cases, changes }) {
   const frozen = {
     version: 1,
     specDigest: digest(specBytes),
@@ -318,4 +347,43 @@ export async function deriveVerification({ buildDir, planner, base }) {
   };
   await writeFile(join(buildDir, identity.path), bytes, { mode: 0o600, flag: "wx" });
   return { status: "planned", checks: identity };
+}
+
+export async function deriveVerification({ buildDir, planner, base }) {
+  const specBytes = await readFile(join(buildDir, "spec.md"));
+  const spec = specBytes.toString("utf8");
+  const scenarios = extractScenarios(spec);
+  const retained = base?.checks && await readFrozenChecks(base.buildDir, base.checks);
+  const baseSpec = base?.spec.toString("utf8");
+  const prior = baseScenarios(base && { spec: baseSpec }, retained);
+  const input = {
+    spec, scenarios: scenarios.map(withBrowserObservations),
+    ...(base && { base: { spec: baseSpec, scenarios: prior.map(withBrowserObservations), revisionId: base.revisionId } }),
+  };
+
+  let correction, latestRejection;
+  const started = performance.now();
+  for (let attempt = 1; attempt <= maxPlanningAttempts; attempt += 1) {
+    const draft = await planner.plan(correction ? { ...input, correction } : input,
+      { elapsedMs: Math.floor(performance.now() - started) });
+    let result;
+    try {
+      result = validateDraft(draft, scenarios, prior, base);
+    } catch (error) {
+      if (!(error instanceof PlanRejection)) throw error;
+      latestRejection = error;
+      correction = {
+        previousDraft: draft ?? null,
+        diagnostics: error.diagnostics.map(diagnostic => correctionDiagnostic(diagnostic, scenarios, prior)),
+      };
+      const directory = join(buildDir, "verification-planning");
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await writeFile(join(directory, `rejected-${attempt}.json`), `${JSON.stringify(correction, null, 2)}\n`,
+        { mode: 0o600, flag: "wx" });
+      continue;
+    }
+    if (result.status !== "planned") return result;
+    return freezeChecks({ buildDir, specBytes, base, cases: result.cases, changes: result.changes });
+  }
+  return { status: "failed", diagnostics: latestRejection.diagnostics, message: latestRejection.message };
 }

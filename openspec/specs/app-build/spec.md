@@ -35,12 +35,28 @@ The service SHALL check the candidate package against the build's acceptance che
 - **THEN** the caller receives the failing check and its diagnostic
 - **AND** the failed candidate is ineligible for deployment
 
+### Requirement: Correct rejected acceptance plans before generation
+When deriving acceptance checks, the service SHALL allow one corrective retry of a draft rejected by the engine's plan validation within the original build and planning deadline. It SHALL retain rejected drafts and diagnostics as private build evidence. Only a validated plan SHALL be frozen and used for verification. A valid request for clarification or report of an unsupported scenario SHALL remain terminal.
+
+#### Scenario: Correct an incomplete revision plan under the accepted build ID
+- **GIVEN** a revised submission rewords a checked base scenario and includes an upgrade scenario
+- **WHEN** a draft covers the upgrade scenario but omits the reworded scenario
+- **THEN** the independent planner receives the rejected draft, the missing scenario's ID and name, and a reference to the relevant retained base check
+- **AND** if the corrected draft passes validation, the service freezes its checks and continues under the original build ID with the same submitted specification and base revision
+- **AND** the builder starts only after the checks are frozen
+
+#### Scenario: Exhaust the planning correction budget
+- **GIVEN** the independent planner returns a draft that fails validation
+- **WHEN** its corrective retry also fails validation
+- **THEN** the build fails during verification planning and reports the remaining issues
+- **AND** the service freezes no checks, starts no builder, and publishes no revision
+
 ### Requirement: Observe explicit browser outcomes in derived checks
 When deriving checks, the service SHALL require browser assertions for explicit rendered colors and tabular row outcomes it recognizes in a browser scenario. A check SHALL read computed colors from visible targets and compare exact row counts and order against the browser's data rows when requested. Unsupported observations SHALL produce an actionable diagnostic before the builder starts. Previously frozen checks SHALL remain executable.
 
 #### Scenario: Visible text alone leaves browser outcomes unchecked
 - **GIVEN** browser scenarios specify rendered RGB hex colors, associated values in ordered rows, and an empty listing
-- **WHEN** the proposed checks only assert that the names, values, or an empty-state message are visible
+- **WHEN** both the initial and corrected drafts only assert that the names, values, or an empty-state message are visible
 - **THEN** verification planning reports the affected scenarios and the missing color and row assertions
 - **AND** the service starts no builder and publishes no revision
 
