@@ -69,6 +69,21 @@ The skill SHALL guide the agent to write a complete, strict OpenSpec with observ
 - **WHEN** the agent prepares the revision from the accepted spec
 - **THEN** it edits the affected blocks to reflect the requested behavior and copies the unrelated blocks verbatim
 
+### Requirement: Report build failures from observed evidence
+The skill SHALL guide the agent to report the failed stage and observations from build inspection. Causal claims SHALL be supported by the diagnostic evidence. Planner, provider, and candidate failures SHALL preserve a valid, clear spec.
+
+#### Scenario: A candidate list returns one of two expected records
+- **GIVEN** a valid spec expects both records in order and a candidate list assertion observes one item and a different first item
+- **WHEN** the user asks the agent to inspect the failed build
+- **THEN** the agent reports the build ID, verification stage, source operation, and expected and observed list behavior without inferring a write or storage failure
+- **AND** the agent makes no new submission or deployment
+
+#### Scenario: The user requests a fresh attempt after a failed build
+- **GIVEN** a failed build has a valid, clear accepted spec
+- **WHEN** the user requests a new attempt of the same build
+- **THEN** the agent submits the exact accepted spec and original base revision, if any, with a new request ID
+- **AND** if that submission reply is lost, replay uses the same ID and identical inputs
+
 ### Requirement: Install the skill alongside the app service
 The consumer skill SHALL be available as a portable ChatGPT package, with an option to reference one registered private MCP connection. For the live milestone trials, Hermes SHALL use that same skill with one direct loopback connection to the app service.
 

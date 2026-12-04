@@ -1,6 +1,6 @@
 ---
 name: design-app
-description: Guide recurring record-keeping across chats and decisions to use, build, or update an app. Use when asked to show or open an existing app or before submitting a build. Ask about unresolved outcomes and turn clear app behavior into strict OpenSpec.
+description: Guide recurring record-keeping across chats and decisions to use, build, or update an app. Use when asked to show or open an existing app or to submit or inspect an app build. Ask about unresolved outcomes and turn clear app behavior into strict OpenSpec.
 ---
 
 # Design an app from the user's workflow
@@ -56,5 +56,13 @@ Rehearse the original request against the draft. Can the intended user complete 
 ## Submit and deploy
 
 1. Call `submit_build` with the complete `spec` and a `requestId`. For an update, also send the live revision as `baseRevisionId`. If the submission reply is lost, reuse the same ID and inputs.
-2. Keep the returned `buildId` and inspect progress with `get_build`. Use `view: "summary"` when the tool schema offers it. An older gateway accepts just the `buildId` for polling. If it is still pending when the turn ends, report the ID so you can resume inspection. Bring a `needs-clarification` question back to the user, then submit the complete corrected spec with a new `requestId`. Report a failed build's diagnostic. Request `view: "full"` if you need the complete question, check results, or attempt history.
+2. Keep the returned `buildId` and inspect progress with `get_build`. Use `view: "summary"` when the tool schema offers it. An older gateway accepts just the `buildId` for polling. If it is still pending when the turn ends, report the ID so you can resume inspection.
 3. After a build passes, send its `revisionId` to `deploy_app` unless the user asked for a build only. For a new app, choose a stable `appId` and a display `name`. For an update, reuse the original `appId` and send the revision you built from as `expectedBase`. If deployment reports a conflict, inspect the current app before preparing the next update.
+
+### Inspect a failed or blocked build
+
+Start with the `get_build` summary when supported. Request `view: "full"` if the summary omits details you need from the question, check results, or attempts. Report the build ID and failed stage, then the diagnostic. For a failed check, give the expected and observed behavior, including the source operation and returned item count when available. State a cause only when the evidence supports it. For example, a short list shows how many items the read returned. Claims about writes or stored records need their own evidence.
+
+The engine handles correction of rejected check plans and repair of failed candidates. Preserve a valid, clear spec through planning, provider, and candidate failures. Correct the spec only when validation identifies invalid input or the spec leaves the user's intended behavior unclear or misstated. Bring any unresolved `needs-clarification` question to the user. Submit the complete corrected spec with a new `requestId` once the intended behavior is clear.
+
+A request to inspect a failure ends with the findings. For an explicitly requested fresh attempt of the same build, retrieve the exact accepted spec with `includeSpec: true` and submit it against the original base, if any, with a new `requestId`.
