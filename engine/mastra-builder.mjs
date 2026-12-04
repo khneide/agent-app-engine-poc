@@ -3,6 +3,7 @@ import { Mastra } from "@mastra/core/mastra";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { createMastraModel, providerFailure } from "./mastra-model.mjs";
+import { repairBrief } from "./repair-brief.mjs";
 
 const nonemptyText = z.string().trim().min(1);
 const clarificationSchema = z.object({ question: nonemptyText }).strict();
@@ -242,7 +243,7 @@ ${instructions}`, workspace, "implement");
 
       await generateCandidate(`${modelInputs(workspace)}
 
-Design\n${design}\n\nTasks\n${tasks}${planNotes({ interfaceChanges, migration })}\n\nVerification diagnostic\n${JSON.stringify(failure, null, 2)}
+Design\n${design}\n\nTasks\n${tasks}${planNotes({ interfaceChanges, migration })}\n\nVerification diagnostic\n${JSON.stringify(repairBrief(failure))}
 
 ${repeat.length ? repeat.join(" ") + "\n\n" : ""}Repair the observed failure with the smallest necessary edits and keep behaviors that already pass. Read the relevant source, then use replace_source for targeted changes without rewriting the whole file. Use write_source for new files or complete rewrites and delete_source for obsolete files.${workspace.inputs.baseRevisionId ? " " + migrationGuidance : ""}`, workspace, "repair");
     },

@@ -56,6 +56,20 @@ The service SHALL check the candidate package against the build's acceptance che
 - **AND** the diagnostic includes the returned array's length and a bounded preview for the repair
 - **AND** the repaired candidate runs the same frozen check using fresh disposable data
 
+#### Scenario: A repair receives bounded evidence for repeated failures
+- **GIVEN** derived checks record repeated failures and distinct observations alongside successful steps
+- **WHEN** the Mastra builder receives a repair request
+- **THEN** the model receives the failed check count and bounded evidence for distinct failures, including their phase, scenario IDs, failing action, target, and available expected and observed values
+- **AND** failures group only when their phase, target, and normalized diagnostic agree
+- **AND** the prompt retains a sample of relevant setup and verified write replays where available
+- **AND** full build inspection can still retrieve all original observations and logs
+
+#### Scenario: A repair receives a failed script runner's diagnostic
+- **GIVEN** verification records a script runner's failure with long output streams
+- **WHEN** the Mastra builder receives the runner result for a repair
+- **THEN** the model receives the recorded exit code, signal, and bounded excerpts of the available output
+- **AND** previously recorded unchanged-source and repeated-diagnostic information reaches the model
+
 #### Scenario: Inspect a failed build with large retained observations
 - **GIVEN** multiple attempts produced large verification results for a build whose repair budget is exhausted
 - **WHEN** a caller requests the MCP summary for that build

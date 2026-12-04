@@ -83,6 +83,12 @@ function reply({ text = null, tool, args, finish = tool ? "tool_calls" : "stop" 
   });
 }
 
+function verificationBrief(body) {
+  const prompt = body.messages.at(-1).content;
+  const diagnostic = prompt.split("\n\nVerification diagnostic\n")[1].split("\n\n")[0];
+  return { prompt, diagnostic, brief: JSON.parse(diagnostic) };
+}
+
 test("the Mastra builder plans with read-only tools and an output limit still submits retained source to verification", async t => {
   const design = "Generate a PocketBase app with a standalone form.";
   const tasks = "- [ ] Create a migration and a web route.";
@@ -278,6 +284,17 @@ test("repair changes a short snippet and the final step accepts text completion"
         assert.match(body.messages.at(-1).content, /last repair left the same verification failure/);
         assert.match(body.messages.at(-1).content, /Make a targeted source edit before handing the candidate back/);
         assert.match(body.messages.at(-1).content, /replace_source for targeted changes/);
+        const { brief, diagnostic } = verificationBrief(body);
+        assert.equal(brief.message, "Repair the hook.");
+        assert.deepEqual(brief.previousAttempt, { number: 1, sameSource: true, sameDiagnostic: true });
+        assert.equal(brief.verification.exitCode, null);
+        assert.equal(brief.verification.signal, "SIGTERM");
+        assert.match(brief.verification.stderr, /^FAIL GET \/ — expected 200, observed 400/);
+        assert.match(brief.verification.stderr, /launcher exited on SIGTERM$/);
+        assert.match(brief.verification.stdout, /^PASS health check/);
+        assert.match(brief.verification.stdout, /rendered 0 rows$/);
+        assert.ok(Buffer.byteLength(diagnostic) < 2500);
+        assert.doesNotMatch(diagnostic, /OMITTED SCRIPT LOG/);
         return reply({ tool: "replace_source", args: { path: source, oldText, newText } });
       }
       assert.deepEqual(tools, ["submit_candidate"]);
@@ -293,11 +310,114 @@ test("repair changes a short snippet and the final step accepts text completion"
     failure: {
       attempt: 2,
       message: "Repair the hook.",
+      verification: {
+        exitCode: null, signal: "SIGTERM",
+        stderr: "FAIL GET / — expected 200, observed 400\n" + "🌈".repeat(1500)
+          + "OMITTED SCRIPT LOG" + "x".repeat(2000) + "\nlauncher exited on SIGTERM",
+        stdout: "PASS health check\n" + "😎".repeat(1500) + "\nrendered 0 rows",
+      },
       previousAttempt: { number: 1, sameSource: true, sameDiagnostic: true },
     },
   });
   assert.equal(calls, 2);
   assert.equal(await workspace.readSource(source), prelude + newText + "\n");
+});
+
+test("the Mastra repair request bounds and groups derived evidence while keeping distinct failures", async t => {
+  const buildDir = await mkdtemp(join(tmpdir(), "app-engine-model-repair-"));
+  t.after(() => rm(buildDir, { recursive: true, force: true }));
+  await writeFile(join(buildDir, "spec.md"), "An accepted app specification\n");
+  const workspace = await createBuilderWorkspace({ buildDir });
+  await workspace.writeSource("pb_hooks/example.pb.js", "// generated");
+
+  const receipt = { status: "passed", phase: "candidate", action: "call", target: "addSwatch", replayVerified: true,
+    observed: "PASSED PAYLOAD".repeat(3000) };
+  const baseCall = { status: "passed", phase: "base", action: "call", target: "seedSwatch" };
+  const open = { status: "failed", phase: "candidate", action: "open", target: "/",
+    expected: "successful app navigation to /", observed: "HTTP 400" };
+  const click = { status: "failed", phase: "candidate", action: "click", target: "Add Swatch", expected: "successful click" };
+  const outcome = { status: "failed", phase: "candidate", action: "assert-result", target: [1, "name"],
+    comparison: "equals", expected: "Blue Ink", observed: { missing: true }, source: {
+      operation: "listSwatches", callStep: 3, container: { path: [], arrayLength: 1, preview: "[{ name: 'Black Ink' }]" },
+    } };
+  const failedCheck = (scenarioId, step, message, prior = []) => ({
+    status: "failed", phase: prior.includes(baseCall) ? "transition" : "candidate", scenarioId, scenario: scenarioId,
+    failedPhase: step.phase, steps: [...prior, step], message,
+  });
+  const openMessage = 'Expected "successful app navigation to /", observed "HTTP 400".';
+  const clickTimeout = port => `locator.click: Timeout 5000ms exceeded.\nCall log:\n`
+    + `waiting for getByRole('button', { name: 'Add Swatch' }) at http://127.0.0.1:${port}`;
+  const failedClick = (scenarioId, port, target = click.target) => {
+    const observed = clickTimeout(port);
+    return failedCheck(scenarioId, { ...click, target, observed }, observed);
+  };
+  const scenarios = [
+    { status: "passed", scenarioId: "S1", steps: [receipt] },
+    failedCheck("S2", open, openMessage, [receipt]),
+    failedCheck("B3", open, openMessage, [baseCall, receipt]),
+    failedCheck("S4", { ...open, phase: "base" }, openMessage),
+    failedClick("S5", 50001),
+    failedCheck("S6", { ...click, observed: `\x1b[2m${clickTimeout(50002)}\x1b[22m\n` }, clickTimeout(50002)),
+    failedClick("S7", 50001, "Save Swatch"),
+    failedCheck("S8", outcome, 'Expected "Blue Ink", observed {"missing":true}.', [receipt, receipt, {
+      status: "passed", phase: "candidate", action: "call", target: "listSwatches",
+    }]),
+    { status: "failed", scenarioId: "S9", failedPhase: "base", steps: [],
+      message: "launcher expected /healthz\n" + "worker output ".repeat(3000) + "\nPocketBase migration failed" },
+    failedCheck("S10", { ...open, observed: "HTTP 500" }, "A different navigation failure."),
+  ];
+  const failure = { attempt: 1, verification: {
+    scenarios, exitCode: 1, signal: null, stdout: "PASS transcript", stderr: "FAIL transcript",
+  } };
+  const original = structuredClone(failure);
+  const diagnostics = [];
+  const builder = createMastraBuilder({
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "scripted-provider" },
+    async fetch(_url, options) {
+      const body = JSON.parse(options.body);
+      const { prompt, diagnostic, brief } = verificationBrief(body);
+      diagnostics.push(diagnostic);
+      assert.match(prompt, /An accepted app specification/);
+      assert.doesNotMatch(diagnostic, /PASSED PAYLOAD|FAIL transcript|PASS transcript|renderSwatchPage/);
+      assert.ok(Buffer.byteLength(diagnostic) < 3000);
+      assert.ok(Buffer.byteLength(diagnostic) < Buffer.byteLength(JSON.stringify(failure)) / 10);
+      const { scenarioCount, failedScenarioCount, failureGroupCount, failures } = brief.verification;
+      assert.deepEqual([scenarioCount, failedScenarioCount, failureGroupCount, failures.length], [10, 9, 7, 6]);
+      const [navigation, failedBase, missingButton, differentTarget, mcp, startup] = failures;
+      assert.equal(navigation.phase, "candidate");
+      assert.deepEqual(navigation.scenarioIds, ["S2", "B3"]);
+      assert.equal(navigation.count, 2);
+      assert.equal(navigation.action, "open");
+      assert.equal(navigation.target, "/");
+      assert.equal(navigation.observed, "HTTP 400");
+      assert.deepEqual(navigation.setup.writeReplays, {
+        count: 1, last: { scenarioId: "S2", phase: "candidate", action: "call", target: "addSwatch", replayVerified: true },
+      });
+      assert.deepEqual(navigation.setup.baseCall, { scenarioId: "B3", phase: "base", action: "call", target: "seedSwatch" });
+      assert.equal(failedBase.phase, "base");
+      assert.deepEqual(failedBase.scenarioIds, ["S4"]);
+      assert.equal(missingButton.target, "Add Swatch");
+      assert.match(missingButton.observed, /Timeout 5000ms exceeded[\s\S]*getByRole\('button'/);
+      assert.deepEqual(missingButton.scenarioIds, ["S5", "S6"]);
+      assert.equal(differentTarget.target, "Save Swatch");
+      assert.deepEqual(mcp.target, [1, "name"]);
+      assert.equal(mcp.expected, "Blue Ink");
+      assert.deepEqual(mcp.observed, { missing: true });
+      assert.deepEqual(mcp.source, outcome.source);
+      assert.deepEqual(mcp.setup.writeReplays, {
+        count: 2, last: { scenarioId: "S8", phase: "candidate", action: "call", target: "addSwatch", replayVerified: true },
+      });
+      assert.equal(startup.phase, "base");
+      assert.match(startup.message, /^launcher expected \/healthz[\s\S]*PocketBase migration failed$/);
+      return reply({ tool: "submit_candidate", args: {} });
+    },
+  });
+  const input = { workspace, design: "Create an app.", tasks: "Implement the hook.", failure };
+  await builder.repair(input);
+  await builder.repair(input);
+  assert.equal(diagnostics.length, 2);
+  assert.equal(diagnostics[0], diagnostics[1]);
+  assert.deepEqual(failure, original);
 });
 
 test("an invalid planning response retains an actionable planning diagnostic", async t => {
