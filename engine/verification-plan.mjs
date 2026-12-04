@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { browserOutcomes, hexColor } from "./verification-browser-outcomes.mjs";
+import { mutationOutcomes, sameCollectionSource } from "./verification-mutation-outcomes.mjs";
 import { sortClarification } from "./verification-sort-contract.mjs";
 
 const text = z.string().min(1).max(4000);
@@ -11,6 +12,7 @@ const path = text.refine(value => /^\/(?!\/)/.test(value) && !/[\\\s#]/.test(val
   "Use an absolute app path such as / or /mcp, on the app's own origin.");
 const fieldPath = z.array(z.union([text, z.number().int().nonnegative()])).max(20);
 const count = z.number().int().nonnegative().max(1000);
+const rowScope = z.strictObject({ table: text.optional(), index: count });
 const comparison = z.enum(["equals", "contains"]);
 const action = (name, fields = {}) => z.strictObject({ action: z.literal(name), ...fields });
 
@@ -24,8 +26,24 @@ const step = z.discriminatedUnion("action", [
   action("fill", { label: text, value: z.string().max(4000) }),
   action("select", { label: text, option: text }),
   action("check", { label: text, checked: z.boolean() }),
-  action("click", { role: z.enum(["button", "link"]), name: text }),
+  action("click", { role: z.enum(["button", "link"]), name: text, row: rowScope.optional() }),
   action("assert-result", { result: text.optional(), path: fieldPath.optional(), comparison, expected: z.json() }),
+  action("assert-count", { result: text.optional(), path: fieldPath.optional(), expected: count }),
+  action("assert-collection-change", {
+    before: text, after: text, path: fieldPath.optional(), identity: fieldPath.min(1).optional(),
+    removed: count, minRemaining: count.optional(), ordered: z.boolean().optional(),
+    target: z.strictObject({ result: text, path: fieldPath }).optional(),
+  }).refine(step => !step.target || (step.identity && step.removed === 1),
+    "A target requires an identity path and exactly one removal."),
+  action("snapshot-table", {
+    name: text.optional(), path: path.optional(), saveAs: text,
+    allowMissing: z.boolean().optional(), expectedCount: count.optional(),
+  }),
+  action("begin-confirmation", {
+    name: text, role: z.enum(["button", "link"]).optional(), row: rowScope.optional(),
+    dialog: text.optional(), message: text.optional(),
+  }),
+  action("respond-confirmation", { response: z.enum(["accept", "dismiss"]), name: text.optional() }),
   action("assert-visible", { text, count: count.optional() }),
   action("assert-text", {
     role: z.enum(["alert", "heading", "region", "status", "cell", "rowheader"]),
@@ -36,7 +54,7 @@ const step = z.discriminatedUnion("action", [
     text,
     expected: z.string().regex(hexColor, "Use an RGB hex color such as #123456."),
     property: z.enum(["color", "background-color"]).optional(),
-    row: z.strictObject({ table: text.optional(), index: count }).optional(),
+    row: rowScope.optional(),
   }),
   action("assert-table", {
     name: text.optional(), comparison, rows: z.array(z.array(text)).max(1000),
@@ -171,31 +189,61 @@ function rejectScenarioCheck(scenario, detail) {
   throw new PlanRejection([scenarioDiagnostic("invalid-scenario-check", scenario, `${scenario.name}: ${detail}`)]);
 }
 
-function validateSteps(steps, scenario, flow = { saved: new Map(), called: false, page: false, generation: 0 }) {
+function validateSteps(steps, scenario, flow = { saved: new Map(), generation: 0 }) {
+  const reject = detail => rejectScenarioCheck(scenario, detail);
+  function save(step) {
+    if (!step.saveAs) return;
+    if (flow.saved.has(step.saveAs)) reject(`duplicate result name ${step.saveAs}.`);
+    flow.saved.set(step.saveAs, { step, generation: flow.generation, order: flow.saved.size });
+  }
   for (const step of steps) {
+    if (flow.confirming && !["call", "snapshot-table", "respond-confirmation", "assert-result",
+      "assert-count", "assert-collection-change"].includes(step.action)) {
+      reject(`${step.action} cannot run while a browser confirmation is open.`);
+    }
     if (step.action === "call") {
+      if (flow.confirming && step.effect !== "read") reject("only observe state while a browser confirmation is open.");
       for (const { result } of step.fromResults ?? []) {
-        if (!flow.saved.has(result)) rejectScenarioCheck(scenario, `no earlier call saved result ${result}.`);
+        if (!flow.saved.has(result)) reject(`no earlier call or table snapshot saved result ${result}.`);
       }
-      if (step.saveAs) {
-        if (flow.saved.has(step.saveAs)) rejectScenarioCheck(scenario, `duplicate result name ${step.saveAs}.`);
-        flow.saved.set(step.saveAs, flow.generation);
+      save(step);
+      flow.lastCall = step;
+    } else if (step.action === "assert-result" || step.action === "assert-count") {
+      if (step.result ? flow.saved.get(step.result)?.generation !== flow.generation : !flow.lastCall) {
+        reject("a result assertion needs an operation call against the current process or a current table snapshot.");
       }
-      flow.called = true;
-    } else if (step.action === "assert-result") {
-      if (step.result ? flow.saved.get(step.result) !== flow.generation : !flow.called) {
-        rejectScenarioCheck(scenario, "a result assertion needs an operation call against the current process.");
+      const source = step.result ? flow.saved.get(step.result)?.step : flow.lastCall;
+      if (step.action === "assert-count" && !sameCollectionSource(source, source)) {
+        reject("an exact count assertion needs a successful read or a table snapshot.");
       }
+    } else if (step.action === "assert-collection-change") {
+      const before = flow.saved.get(step.before);
+      const after = flow.saved.get(step.after);
+      if (step.before === step.after || !sameCollectionSource(before?.step, after?.step)
+          || after.generation !== flow.generation || before.order >= after.order) {
+        reject("a collection change needs distinct before and current after observations of the same collection.");
+      }
+      const target = step.target && flow.saved.get(step.target.result);
+      if (step.target && (!target || target.step.expectError || target.step.expectNotFound)) reject("the target identity needs an earlier successful observation.");
     } else if (step.action === "open") {
-      flow.page = true;
+      flow.pagePath = step.path;
     } else if (step.action === "restart") {
-      flow.page = false;
-      flow.called = false;
+      flow.pagePath = undefined;
+      flow.lastCall = undefined;
       flow.generation += 1;
-    } else if (!flow.page) {
-      rejectScenarioCheck(scenario, `${step.action} needs an open browser page.`);
+    } else if (!flow.pagePath) {
+      reject(`${step.action} needs an open browser page.`);
+    } else if (step.action === "snapshot-table") {
+      if (flow.confirming && !step.path) reject("a pending browser confirmation needs a separate snapshot-table path.");
+      save({ ...step, sourcePath: step.path ?? flow.pagePath });
+    } else if (step.action === "begin-confirmation") {
+      flow.confirming = true;
+    } else if (step.action === "respond-confirmation") {
+      if (!flow.confirming) reject("respond-confirmation needs an open confirmation.");
+      flow.confirming = false;
     }
   }
+  if (flow.confirming) reject("respond to the open browser confirmation before the check ends.");
   return flow;
 }
 
@@ -227,7 +275,7 @@ function classifyPriorScenarios(baseScenarios, retained, current) {
   }
   return scenarios.map((scenario, index) => {
     const currentScenario = current.find(candidate => sameScenario(candidate, scenario));
-    const missing = missingBrowserOutcomes(scenario, scenario.retainedChecks.flat());
+    const missing = missingOutcomes(scenario, scenario.retainedChecks.map(steps => ({ steps })));
     return { ...scenario, id: `B${index + 1}`, currentScenario, missing,
       covered: scenario.retainedChecks.length > 0 && missing.length === 0 };
   });
@@ -243,8 +291,15 @@ function scenarioById(scenarios, id) {
   return scenario;
 }
 
-function missingBrowserOutcomes(scenario, steps) {
-  return browserOutcomes(scenario).filter(outcome => !outcome.covered(steps));
+function missingOutcomes(scenario, cases) {
+  const browserSteps = cases.flatMap(item => item.steps ?? item.candidateSteps);
+  return [
+    ...browserOutcomes(scenario).filter(outcome => !outcome.covered(browserSteps))
+      .map(outcome => ({ ...outcome, code: "missing-browser-assertion", key: "browserObservations" })),
+    ...mutationOutcomes(scenario).filter(outcome => !cases.some(item =>
+      outcome.covered(item.steps ?? item.candidateSteps, item.baseSteps)))
+      .map(outcome => ({ ...outcome, code: "missing-mutation-assertion", key: "mutationObservations" })),
+  ];
 }
 
 function describesBaseData(scenario) {
@@ -254,7 +309,8 @@ function describesBaseData(scenario) {
 
 function writesData(steps) {
   return steps.some(step => (step.action === "click" && step.role === "button")
-    || (step.action === "call" && step.effect === "write" && !step.expectError));
+    || (step.action === "respond-confirmation" && step.response === "accept")
+    || (step.action === "call" && step.effect === "write" && !step.expectError && !step.expectNotFound));
 }
 
 function planningScope(scenarios, prior) {
@@ -345,7 +401,7 @@ function buildCases(plan, scenarios, prior, scope, base) {
       const scenario = requireScope(scope.transitionTargets, scenarioById(scenarios, id),
         "use a current worklist scenario or the supplied transition scenario for the upgrade check.");
       const flow = validateSteps(baseSteps, scenario);
-      validateSteps(candidateSteps, scenario, { ...flow, page: false, called: false, generation: flow.generation + 1 });
+      validateSteps(candidateSteps, scenario, { ...flow, pagePath: undefined, lastCall: undefined, generation: flow.generation + 1 });
       if (!writesData(baseSteps)) {
         rejectScenarioCheck(scenario, "a transition must write data through the base package.");
       }
@@ -358,26 +414,26 @@ function buildCases(plan, scenarios, prior, scope, base) {
     && !cases.some(item => sameScenario(item.scenario, scenario)));
   const missingCurrent = scenarios.filter(scenario => !cases.some(item => item.scenario.id === scenario.id
     && sameScenario(item.scenario, scenario)));
-  const browserIssues = browserDiagnostics(cases, scenarios, prior, changes);
+  const outcomeIssues = outcomeDiagnostics(cases, scenarios, prior, changes);
   const diagnostics = [
     ...rejections.flatMap(error => error.diagnostics),
     ...missingBase.map(scenario => scenarioDiagnostic("missing-base-scenario-coverage", scenario,
       `Acceptance plan must preserve or explicitly replace the base scenario ${scenario.name}.`)),
     ...missingCurrent.map(scenario => scenarioDiagnostic("missing-scenario-coverage", scenario,
       `Acceptance plan does not cover scenario ${scenario.name}. Add a check or transition for ${scenario.id}.`)),
-    ...browserIssues,
+    ...outcomeIssues,
   ];
   if (diagnostics.length) {
     if (rejections.some(error => !error.targets)) throw new PlanRejection(diagnostics);
     const invalidEntries = rejections.flatMap(error => error.targets);
-    const currentTargets = [...missingCurrent.map(({ id }) => id), ...browserIssues.map(issue => issue.scenarioId)]
+    const currentTargets = [...missingCurrent.map(({ id }) => id), ...outcomeIssues.map(issue => issue.scenarioId)]
       .filter(id => id.startsWith("S")).map(id => {
         const scenario = scenarios.find(item => item.id === id);
         const alreadyTransition = plan.transitions?.some(item => item.scenario === id);
         const missingUpgrade = base && describesBaseData(scenario) && missingCurrent.includes(scenario);
         return { section: alreadyTransition || missingUpgrade ? "transitions" : "checks", scenario: id };
       });
-    const baseTargets = [...missingBase, ...prior.filter(item => browserIssues.some(issue => issue.scenarioId === item.id))]
+    const baseTargets = [...missingBase, ...prior.filter(item => outcomeIssues.some(issue => issue.scenarioId === item.id))]
       .filter(item => !item.currentScenario).flatMap(({ id }) => [
         { section: "baseChecks", scenario: id }, { section: "baseChanges", scenario: id },
       ]);
@@ -393,17 +449,16 @@ function priorDetails({ retainedChecks, currentScenario, missing, covered, ...sc
   return { retainedChecks, currentScenario, missing, covered, scenario };
 }
 
-function browserDiagnostics(cases, scenarios, prior, changes) {
+function outcomeDiagnostics(cases, scenarios, prior, changes) {
   const checked = [
     ...scenarios,
     ...prior.filter(scenario => !scenarios.some(item => sameScenario(item, scenario))
       && !changes.some(change => change.baseScenario.id === scenario.id)),
   ];
   return checked.flatMap(scenario => {
-    const steps = cases.filter(item => sameScenario(item.scenario, scenario))
-      .flatMap(item => item.steps ?? item.candidateSteps);
-    if (!steps.length) return [];
-    return missingBrowserOutcomes(scenario, steps).map(outcome => scenarioDiagnostic("missing-browser-assertion",
+    const matching = cases.filter(item => sameScenario(item.scenario, scenario));
+    if (!matching.length) return [];
+    return missingOutcomes(scenario, matching).map(outcome => scenarioDiagnostic(outcome.code,
       scenario, `${scenario.name}: ${outcome.description}.`));
   });
 }
@@ -454,9 +509,10 @@ function correctionDiagnostic(diagnostic, scenarios, prior) {
   return { ...diagnostic, relatedBaseScenarios };
 }
 
-function plannerScenario({ requirementText, ...scenario }, missing = missingBrowserOutcomes(scenario, [])) {
-  const browserObservations = missing.map(outcome => outcome.description);
-  return { ...scenario, ...(browserObservations.length && { browserObservations }) };
+function plannerScenario({ requirementText, ...scenario }, missing = missingOutcomes({ ...scenario, requirementText }, [])) {
+  const observations = Object.groupBy(missing, outcome => outcome.key);
+  return { ...scenario, ...Object.fromEntries(Object.entries(observations).map(([key, items]) =>
+    [key, items.map(item => item.description)])) };
 }
 
 function priorOperations(prior) {

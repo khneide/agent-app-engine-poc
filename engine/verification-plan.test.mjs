@@ -787,3 +787,203 @@ test("earlier checks cannot acquire coverage from an altered base specification"
     planner: { plan() { assert.fail("Check provenance must be established before the planner starts"); } },
   }), /retained base spec differs from the specification exercised by its frozen checks/);
 });
+
+const mutationSpec = `# Entry removal
+
+## Purpose
+
+Control which duplicate entries remain in a saved collection.
+
+## Requirements
+
+### Requirement: Delete one entry by stable ID
+
+The app SHALL offer an MCP operation removeEntry(id) that removes the record with that stable ID and preserves the other records.
+
+#### Scenario: Remove one duplicate
+- **GIVEN** two records named \`Grey\` with distinct IDs
+- **WHEN** the agent calls \`removeEntry\` with the first entry's ID
+- **THEN** \`listEntries\` returns exactly one \`Grey\` record
+`;
+
+const seedEntry = saveAs => ({
+  action: "call", operation: "addEntry", effect: "write", arguments: { name: "Grey" }, saveAs,
+});
+const readEntries = saveAs => ({
+  action: "call", operation: "listEntries", effect: "read", arguments: {}, saveAs,
+});
+const removeEntry = {
+  action: "call", operation: "removeEntry", effect: "write", arguments: {},
+  fromResults: [{ argument: "id", result: "first", path: ["id"] }],
+};
+const postRemoval = {
+  action: "assert-result", result: "after", path: ["items", 0, "name"], comparison: "equals", expected: "Grey",
+};
+const weakDeletion = { scenario: "S1", steps: [
+  seedEntry("first"), seedEntry("second"), readEntries("before"), removeEntry, readEntries("after"), postRemoval,
+] };
+const exactCount = { action: "assert-count", result: "after", path: ["items"], expected: 1 };
+const exactRemoval = {
+  action: "assert-collection-change", before: "before", after: "after", path: ["items"], identity: ["id"],
+  removed: 1, target: { result: "first", path: ["id"] },
+};
+const correctDeletion = { scenario: "S1", steps: [...weakDeletion.steps, exactCount, exactRemoval] };
+
+test("exact removal coverage survives the normal plan correction and freezes before the builder", async t => {
+  const { stateDir, specPath } = await fixture(t, mutationSpec);
+  let planningCalls = 0, builderCalls = 0;
+  const result = await generatePackage({
+    stateDir, specPath,
+    verificationPlanner: { plan(input) {
+      planningCalls += 1;
+      assert.match(input.scenarios[0].mutationObservations[0], /exactly 1/);
+      assert.match(input.scenarios[0].mutationObservations[1], /supplied stable ID/);
+      if (!input.correction) return { status: "planned", checks: [weakDeletion] };
+      assert.equal(input.correction.mode, "scoped");
+      assert.deepEqual(input.correction.diagnostics.map(({ code, scenarioId }) => [code, scenarioId]),
+        [["missing-mutation-assertion", "S1"], ["missing-mutation-assertion", "S1"]]);
+      return corrected("checks", correctDeletion);
+    } },
+    builder: { identity: { provider: "scripted", model: "mutation-checks" }, async plan({ workspace }) {
+      builderCalls += 1;
+      const buildDir = join(workspace.sourceDir, "..", "..");
+      const record = JSON.parse(await readFile(join(buildDir, "build.json")));
+      const { version, cases } = await readFrozenChecks(buildDir, record.checks);
+      assert.equal(version, 1);
+      assert.deepEqual(cases[0].steps, correctDeletion.steps);
+      return { question: "Is undo needed?" };
+    } },
+  });
+  assert.equal(result.status, "needs-clarification", result.message);
+  assert.equal(planningCalls, 2);
+  assert.equal(builderCalls, 1);
+});
+
+test("exact mutation checks reject counts from writes, mismatched identities, and observations split across cases", async t => {
+  const [first, second, before, remove, after] = weakDeletion.steps;
+  const variants = [
+    [correctDeletion.steps.filter(step => step !== exactCount), /exactly 1/],
+    [[...weakDeletion.steps, exactCount, { ...exactRemoval, target: { result: "second", path: ["id"] } }], /supplied stable ID/],
+    [[first, second, before, { ...remove, saveAs: "write" }, after, { ...exactCount, result: "write" }], /exact count assertion needs a successful read/],
+    [[first, second, before, remove, { ...after, arguments: { filter: "one" } }, exactCount, exactRemoval], /observations of the same collection/],
+    [[first, second, {...before, saveAs: "after" }, exactCount], /supplied stable ID/],
+  ];
+  for (const [steps, diagnostic] of variants) {
+    await t.test(String(diagnostic), async t => {
+      const { root } = await fixture(t, mutationSpec);
+      const result = await deriveVerification({ buildDir: root, planner: {
+        plan: ({ correction }) => correction ? { status: "corrected" }
+          : { status: "planned", checks: [{ scenario: "S1", steps }] },
+      } });
+      assert.equal(result.status, "failed");
+      assert.match(result.message, diagnostic);
+      await assert.rejects(access(join(root, "checks.json")), { code: "ENOENT" });
+    });
+  }
+  const { root } = await fixture(t, mutationSpec);
+  const result = await deriveVerification({ buildDir: root, planner: {
+    plan: ({ correction }) => correction ? { status: "corrected" } : { status: "planned", checks: [
+      { scenario: "S1", steps: [first, second, before, { ...exactCount, result: "before", expected: 2 }] },
+      { scenario: "S1", steps: [after, exactCount, postRemoval] },
+    ] },
+  } });
+  assert.equal(result.status, "failed");
+  assert.match(result.message, /supplied stable ID/);
+});
+
+test("a revision supplements a positional version 1 check and keeps the original check replayable", async t => {
+  const legacy = await legacyRevision(t, mutationSpec, [weakDeletion]);
+  const { root } = await fixture(t, mutationSpec);
+  const result = await deriveVerification({ buildDir: root, base: legacy, planner: {
+    plan(input) {
+      assert.deepEqual(input.coverage, { S1: "needs-check" });
+      assert.equal(input.scenarios[0].mutationObservations.length, 2);
+      return {
+        status: "planned", checks: [correctDeletion],
+        transitions: [{ scenario: "S1", baseSteps: correctDeletion.steps.slice(0, 2),
+          candidateSteps: correctDeletion.steps.slice(2) }],
+      };
+    },
+  } });
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.cases.map(item => item.steps ?? item.candidateSteps),
+    [correctDeletion.steps, weakDeletion.steps, correctDeletion.steps.slice(2)]);
+});
+
+test("whole-collection equality supplies an exact post-deletion count from the compared read", async t => {
+  const { root } = await fixture(t, mutationSpec);
+  const equality = { action: "assert-result", result: "after", path: ["items"], comparison: "equals",
+    expected: [{ id: "stable-second-id", name: "Grey" }] };
+  const result = await deriveVerification({ buildDir: root, planner: {
+    plan: () => ({ status: "planned", checks: [{ scenario: "S1",
+      steps: [...weakDeletion.steps, equality, exactRemoval] }] }),
+  } });
+  assert.equal(result.status, "planned", result.message);
+});
+
+const browserConfirmationSpec = `# Browser deletion
+
+## Purpose
+
+Remove a row with a browser confirmation.
+
+## Requirements
+
+### Requirement: Confirm deletion
+
+The page SHALL require confirmation before removing the record.
+
+#### Scenario: Delete one row
+- **GIVEN** the page lists one saved row
+- **WHEN** the user activates the row's Delete button and confirms
+- **THEN** the row disappears
+`;
+
+const confirmation = { action: "begin-confirmation", name: "Delete" };
+const respond = response => ({ action: "respond-confirmation", response });
+const snapshot = (saveAs, path) => ({ action: "snapshot-table", name: "Entries", saveAs, ...(path && { path }) });
+const change = (after, removed) => ({ action: "assert-collection-change", before: "original", after, removed });
+const confirmationSteps = [
+  { action: "open", path: "/" }, snapshot("original"), confirmation, snapshot("pending", "/"), change("pending", 0),
+  respond("dismiss"), snapshot("cancelled"), change("cancelled", 0), confirmation, respond("accept"),
+  snapshot("confirmed"), change("confirmed", 1),
+];
+
+test("a browser confirmation check must exercise cancellation and read the original listing", async t => {
+  for (const [steps, expected] of [
+    [confirmationSteps, undefined],
+    [confirmationSteps.filter(step => step !== confirmationSteps[4]), /unchanged state while awaiting confirmation/],
+    [confirmationSteps.filter(step => step !== confirmationSteps[7]), /after dismissal/],
+    [confirmationSteps.map(step => step.saveAs === "pending" ? { ...step, path: "/other" } : step), /same collection/],
+    [confirmationSteps.map(step => step.saveAs === "pending" ? { ...step, path: undefined } : step), /separate snapshot-table path/],
+  ]) {
+    await t.test(expected ? String(expected) : "complete ordered actions", async t => {
+      const { root } = await fixture(t, browserConfirmationSpec);
+      const result = await deriveVerification({ buildDir: root, planner: {
+        plan: ({ correction }) => correction ? { status: "corrected" } : { status: "planned", checks: [{ scenario: "S1", steps }] },
+      } });
+      assert.equal(result.status, expected ? "failed" : "planned", result.message);
+      if (expected) assert.match(result.message, expected);
+    });
+  }
+});
+
+test("a browser-only deletion without confirmation still requires independent snapshots", async t => {
+  const submitted = browserConfirmationSpec
+    .replace("The page SHALL require confirmation before removing the record.", "The page SHALL let users delete selected rows.")
+    .replace("the page lists one saved row", "the page lists two saved rows")
+    .replace("and confirms", "to remove it")
+    .replace("the row disappears", "the page removes exactly one row and keeps the other row");
+  const active = confirmationSteps[0];
+  const remove = { action: "click", name: "Delete", role: "button", row: { table: "Entries", index: 0 } };
+  const weak = [active, remove, { action: "assert-table", name: "Entries", comparison: "equals", rows: [["Green"]] }];
+  const strong = [active, snapshot("original"), remove, { ...snapshot("after"), expectedCount: 1 }, change("after", 1)];
+  const { root } = await fixture(t, submitted);
+  const result = await deriveVerification({ buildDir: root, planner: { plan({ correction }) {
+    if (!correction) return { status: "planned", checks: [{ scenario: "S1", steps: weak }] };
+    assert.match(correction.diagnostics[0].message, /save the visible collection before and after/);
+    return corrected("checks", { scenario: "S1", steps: [...strong, weak.at(-1)] });
+  } } });
+  assert.equal(result.status, "planned", result.message);
+});

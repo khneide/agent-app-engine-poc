@@ -189,6 +189,29 @@ When deriving checks, the service SHALL require browser assertions for explicit 
 - **WHEN** the candidate renders an empty table or omits the table for the empty state as allowed by the check
 - **THEN** the stored observation records zero data rows
 
+### Requirement: Observe collection changes in derived checks
+The service SHALL verify recognized exact collection counts and compare observed records before and after a recognized removal. When a stable ID selects a record, checks SHALL compare the removed ID and the retained records. Required browser confirmation SHALL exercise activation, dismissal, and acceptance. Earlier frozen checks SHALL remain executable, and new revisions SHALL supplement missing observations.
+
+#### Scenario: A deletion returns success but leaves both duplicates
+- **GIVEN** the scenario creates two records with the same display values and distinct stable IDs
+- **WHEN** the delete tool acknowledges the selected ID but a subsequent read still returns two records
+- **THEN** verification reports the exact count mismatch and publishes no revision for that candidate
+- **AND** the same frozen checks run again on disposable data when the candidate is repaired
+
+#### Scenario: Deleting a different duplicate produces the requested count
+- **WHEN** the candidate removes a different ID and the collection has the expected size
+- **THEN** verification reports the expected and removed identities and rejects the candidate
+
+#### Scenario: A browser delete changes the collection before acceptance
+- **WHEN** activating the delete control or dismissing its confirmation changes the observed collection
+- **THEN** verification reports the change at that stage and rejects the candidate
+- **AND** a passing check observes that accepting the confirmation removes the selected row
+
+#### Scenario: A positional assertion leaves a mutation outcome unchecked
+- **WHEN** a draft checks only a list position after a recognized removal or the continued presence of a single expected record
+- **THEN** the planning diagnostic identifies the missing count or before and after comparison
+- **AND** the service freezes the plan only after the recognized outcomes are covered
+
 ### Requirement: Deploy a tested revision independently
 The service SHALL deploy a passing revision's exact package with a data directory specific to the target app. A new app SHALL start without user records. Reapplying a revision to the same app SHALL preserve its records.
 

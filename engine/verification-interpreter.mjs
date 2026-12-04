@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { inspect, isDeepStrictEqual } from "node:util";
 import { appOriginURL, appWriteReceipt, connectAppMcp } from "./app-mcp.mjs";
 import { launchPackage } from "./runtime.mjs";
+import { beginConfirmation, respondConfirmation } from "./verification-confirmation.mjs";
 import { rgbColor } from "./verification-browser-outcomes.mjs";
 
 const timeout = 5000;
@@ -68,18 +69,99 @@ function resultContainer(value, path) {
   };
 }
 
-function assertMcpResult(step, entry, source) {
+function assertResult(step, entry, source) {
+  const path = step.path ?? [];
+  const value = field(source?.value, path);
+  try {
+    const observed = step.action === "assert-count"
+      ? Array.isArray(value) ? value.length : { expectedType: "array", value }
+      : value;
+    assertObservation(entry, step.expected, observed, step.comparison);
+  } catch (error) {
+    addResultContext(error, entry, source, path);
+    throw error;
+  }
+}
+
+function addResultContext(error, entry, source, path) {
+  if (!source?.operation) return;
+  const { operation, callStep } = source;
+  const container = resultContainer(source.value, path);
+  entry.source = { operation, callStep, ...(container && { container }) };
+  error.message += ` MCP operation ${JSON.stringify(operation)} supplied the result.`;
+  if (container?.arrayLength !== undefined) error.message += ` The returned array had length ${container.arrayLength}.`;
+}
+
+function identity(value) {
+  return (typeof value === "string" && value.length > 0) || Number.isFinite(value);
+}
+
+function byIdentity(values, path, stage) {
+  const indexed = new Map();
+  for (const value of values) {
+    const key = field(value, path);
+    if (!identity(key) || indexed.has(key)) {
+      throw observationError(`${stage} records with unique string or number identities at ${JSON.stringify(path)}`, key ?? "missing");
+    }
+    indexed.set(key, value);
+  }
+  return indexed;
+}
+
+function collectionChange(before, after, { identity: identityPath, ordered }) {
+  if (identityPath) {
+    const earlier = byIdentity(before, identityPath, "before");
+    const latest = byIdentity(after, identityPath, "after");
+    const removed = [...earlier.keys()].filter(key => !latest.has(key));
+    const added = [...latest.keys()].filter(key => !earlier.has(key));
+    const changed = [...latest.keys()].filter(key => earlier.has(key)
+      && !isDeepStrictEqual(earlier.get(key), latest.get(key)));
+    const orderPreserved = !ordered || isDeepStrictEqual([...earlier.keys()].filter(key => latest.has(key)), [...latest.keys()]);
+    return { removed: removed.length, added: added.length, changed: changed.length, orderPreserved,
+      removedIdentities: removed.slice(0, 8), addedIdentities: added.slice(0, 8), changedIdentities: changed.slice(0, 8) };
+  }
+  const unmatched = [...before];
+  let added = 0;
+  for (const value of after) {
+    const index = unmatched.findIndex(previous => isDeepStrictEqual(previous, value));
+    if (index < 0) added += 1;
+    else unmatched.splice(index, 1);
+  }
+  let next = 0;
+  if (ordered) {
+    for (const value of before) {
+      if (next < after.length && isDeepStrictEqual(value, after[next])) next += 1;
+    }
+  }
+  return { removed: unmatched.length, added, changed: 0, orderPreserved: !ordered || next === after.length };
+}
+
+function assertCollectionChange(step, entry, saved) {
+  const expected = { removed: step.removed, added: 0, changed: 0 };
+  if (step.target) {
+    const target = field(saved.get(step.target.result)?.value, step.target.path);
+    if (!identity(target)) throw observationError("a saved string or number target identity", target ?? "missing");
+    expected.removedIdentities = [target];
+  }
+  if (step.ordered) expected.orderPreserved = true;
+  const earlier = saved.get(step.before);
+  const current = saved.get(step.after);
+  if (earlier?.tableURL !== current?.tableURL) {
+    throw observationError(earlier?.tableURL, current?.tableURL);
+  }
   const path = step.path ?? [];
   try {
-    assertObservation(entry, step.expected, field(source?.value, path), step.comparison);
+    const before = field(earlier?.value, path);
+    const after = field(current?.value, path);
+    const beforeCount = Array.isArray(before) ? before.length : null;
+    const afterCount = Array.isArray(after) ? after.length : null;
+    const counts = { beforeCount, afterCount };
+    if (beforeCount === null || afterCount === null) throw observationError("before and after arrays", counts);
+    const observed = { ...counts, ...collectionChange(before, after, step) };
+    if ((step.minRemaining ?? 0) > afterCount) throw observationError({ ...expected, minRemaining: step.minRemaining }, observed);
+    assertObservation(entry, expected, observed, "contains");
   } catch (error) {
-    if (source) {
-      const { operation, callStep } = source;
-      const container = resultContainer(source.value, path);
-      entry.source = { operation, callStep, ...(container && { container }) };
-      error.message += ` MCP operation ${JSON.stringify(operation)} supplied the result.`;
-      if (container?.arrayLength !== undefined) error.message += ` The returned array had length ${container.arrayLength}.`;
-    }
+    addResultContext(error, entry, current, path);
     throw error;
   }
 }
@@ -140,6 +222,30 @@ async function tableRows(page, table, allowMissing) {
   return Promise.all(rows.map(async row => (await dataCells(row).allInnerTexts()).map(text => text.trim())));
 }
 
+async function navigate(page, origin, path) {
+  const response = await page.goto(appOriginURL(origin, path).href);
+  if (!response?.ok() || new URL(page.url()).origin !== origin) {
+    throw observationError(`successful app navigation to ${path}`, response ? `HTTP ${response.status()}` : "no response");
+  }
+}
+
+async function snapshotTable(browser, origin, step, entry) {
+  const page = step.path ? await browser.context.newPage() : browser.page;
+  try {
+    async function readRows() {
+      if (step.path) await navigate(page, origin, step.path);
+      return tableRows(page, visibleTable(page, step.name), step.allowMissing);
+    }
+    const rows = step.expectedCount === undefined ? await readRows() : await pollAssertion(readRows,
+      observed => Array.isArray(observed) && observed.length === step.expectedCount);
+    if (!Array.isArray(rows)) throw observationError("one visible collection table", rows);
+    if (step.expectedCount !== undefined) assertObservation(entry, step.expectedCount, rows.length);
+    return { value: rows, tableURL: page.url() };
+  } finally {
+    if (step.path) await page.close();
+  }
+}
+
 async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, env, getBrowser }) {
   const transition = Boolean(item.baseSteps);
   const result = {
@@ -150,7 +256,7 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
   const dataDir = await mkdtemp(join(dataRoot, "scenario-"));
   const saved = new Map();
   const clients = new Map();
-  let deployment, browser, lastResult, port;
+  let deployment, browser, lastResult, confirmation, port;
   let activePackage = transition ? basePackageDir : packageDir;
 
   async function start() {
@@ -160,6 +266,8 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
   }
 
   async function stop() {
+    await confirmation?.native?.dismiss().catch(() => {});
+    confirmation = undefined;
     const connections = [browser?.context.close(), ...Array.from(clients.values(), async connection => (await connection).close())];
     browser = undefined;
     clients.clear();
@@ -212,6 +320,11 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
     if (step.expectError) Object.assign(entry, { expected, observed });
   }
 
+  function control(page, { row, role = "button", name }) {
+    const scope = row ? dataRows(page, visibleTable(page, row.table)).nth(row.index) : page;
+    return scope.getByRole(role, { name, exact: true });
+  }
+
   async function execute(step, entry) {
     const page = browser?.page;
     switch (step.action) {
@@ -219,7 +332,11 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
         await callStep(step, entry);
         break;
       case "assert-result":
-        assertMcpResult(step, entry, step.result ? saved.get(step.result) : lastResult);
+      case "assert-count":
+        assertResult(step, entry, step.result ? saved.get(step.result) : lastResult);
+        break;
+      case "assert-collection-change":
+        assertCollectionChange(step, entry, saved);
         break;
       case "restart":
         deployment.assertRunning();
@@ -228,10 +345,7 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
         break;
       case "open": {
         browser ??= await openBrowser(await getBrowser(), deployment.baseURL);
-        const response = await browser.page.goto(appOriginURL(deployment.baseURL, step.path).href);
-        if (!response?.ok() || new URL(browser.page.url()).origin !== deployment.baseURL) {
-          throw observationError(`successful app navigation to ${step.path}`, response ? `HTTP ${response.status()}` : "no response");
-        }
+        await navigate(browser.page, deployment.baseURL, step.path);
         break;
       }
       case "fill":
@@ -244,7 +358,19 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
         await page.getByLabel(step.label, { exact: true }).setChecked(step.checked);
         break;
       case "click":
-        await page.getByRole(step.role, { name: step.name, exact: true }).click();
+        await control(page, step).click();
+        break;
+      case "snapshot-table":
+        saved.set(step.saveAs, await snapshotTable(browser, deployment.baseURL, step, entry));
+        break;
+      case "begin-confirmation": {
+        confirmation = await beginConfirmation(page, control(page, step), step, observationError);
+        entry.observed = { kind: confirmation.native ? "native" : "page", message: confirmation.message };
+        break;
+      }
+      case "respond-confirmation":
+        await respondConfirmation(page, confirmation, step, observationError);
+        confirmation = undefined;
         break;
       case "assert-visible": {
         const expected = step.count ?? 1;
@@ -297,7 +423,7 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
   let phase = transition ? "base" : "candidate";
   async function run(steps) {
     for (const step of steps) {
-      const label = step.operation ?? step.label ?? step.name ?? step.text ?? step.path;
+      const label = step.operation ?? step.label ?? step.name ?? step.text ?? step.path ?? step.after;
       const entry = { phase, action: step.action, ...(label !== undefined && { target: label }) };
       result.steps.push(entry);
       try {
