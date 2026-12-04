@@ -23,7 +23,8 @@ The service SHALL compose an additive revision from the named published base's a
 - **GIVEN** a published revision whose accepted requirement blocks contain quoted JSON and have frozen checks
 - **WHEN** the caller adds a requirement with a scenario about data from that base and supplies replacement Purpose prose
 - **THEN** the accepted spec contains the replacement Purpose, the original requirement blocks byte for byte, and the new requirement
-- **AND** independent verification reuses the existing checks and exercises the new behavior against data written under the base
+- **AND** the independent planner receives the uncovered scenarios and compact references to inherited coverage
+- **AND** verification runs the original checks and exercises the new behavior against data written under the base
 
 #### Scenario: Additive input fails validation before planning
 - **WHEN** the additive fragment introduces another section, repeats an existing requirement name, or creates a document that fails strict OpenSpec validation
@@ -92,6 +93,27 @@ When deriving acceptance checks, the service SHALL allow one corrective retry of
 - **WHEN** its corrective retry also fails validation
 - **THEN** the build fails during verification planning and reports the remaining issues
 - **AND** the service freezes no checks, starts no builder, and publishes no revision
+
+### Requirement: Plan uncovered acceptance behavior for a revision
+The service SHALL determine revision coverage before invoking the planner. Reuse requires matching requirement and scenario text, compatible actions, and required observations. The planner SHALL receive uncovered scenarios, applicable earlier expectations, and upgrade context. The frozen plan SHALL combine retained and newly validated checks with a transition that writes through the base and observes the outcome through the candidate.
+
+#### Scenario: A requirement contract changes while its scenario stays the same
+- **GIVEN** an earlier frozen check and a current scenario with the same title and body
+- **WHEN** the current requirement changes the behavioral contract above that scenario
+- **THEN** the planner receives the scenario as uncovered
+- **AND** the frozen revision continues to exercise earlier expectations unless the revised spec explicitly replaces them
+
+#### Scenario: An earlier browser check lacks a recognized observation
+- **GIVEN** a retained browser check asserts visible text for a scenario that requires an exact row count
+- **WHEN** a revision preserves the scenario and its requirement
+- **THEN** the planner receives the missing observation for that scenario
+- **AND** verification runs both the retained text check and the check for the missing browser outcome
+
+#### Scenario: A revision has no new ordinary behavior to check
+- **GIVEN** retained checks cover all current scenarios
+- **WHEN** the service plans verification for a revision
+- **THEN** the planner receives the inherited coverage and a current scenario for an upgrade transition
+- **AND** the service freezes the retained checks with a transition that writes data through the base and observes the outcome through the candidate
 
 ### Requirement: Observe explicit browser outcomes in derived checks
 When deriving checks, the service SHALL require browser assertions for explicit rendered colors and tabular row outcomes it recognizes in a browser scenario. A check SHALL read computed colors from visible targets and compare exact row counts and order against the browser's data rows when requested. Unsupported observations SHALL produce an actionable diagnostic before the builder starts. Previously frozen checks SHALL remain executable.

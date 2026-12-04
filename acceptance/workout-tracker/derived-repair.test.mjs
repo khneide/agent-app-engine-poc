@@ -312,9 +312,10 @@ test("derived transition checks withhold a revision that only counts new records
       stateDir, specPath: revisedPath, baseRevisionId: base.revisionId, maxRepairs: 0,
       verificationPlanner: {
         plan(input) {
-          assert.equal(input.spec, revisedSpec);
-          assert.equal(input.base.spec, spec);
-          assert.deepEqual(input.base.scenarios[0].retainedChecks, [originalCheck.steps]);
+          assert.deepEqual(input.scenarios.map(scenario => scenario.id), ["S2", "S3"]);
+          assert.deepEqual(input.coverage, { S1: "retained", S2: "needs-check", S3: "needs-check" });
+          assert.deepEqual(input.base.scenarios, []);
+          assert.deepEqual(input.base.coverage, { B1: { status: "retained", currentScenario: "S1" } });
           return {
             status: "planned",
             checks: [{ scenario: "S2", steps: [...seed, ...observeBreakdown] }],

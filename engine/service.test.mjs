@@ -133,18 +133,27 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   let plans = 0;
   const options = {
     stateDir, port: 0, maxRepairs: 0,
-    verificationPlanner: { async plan({ spec, base, correction }) {
+    verificationPlanner: { async plan({ spec, scenarios, coverage, base, correction }) {
       plans += 1;
       if (!base) {
         assert.equal(spec, submitted);
         await gate;
         return { status: "planned", checks: [freshCheck] };
       }
-      assert.equal(base.spec, submitted);
-      assert.deepEqual(base.scenarios[0].retainedChecks, [freshCheck.steps]);
-      if (spec === additiveSpec) return incomplete;
-      assert.equal(spec, revisedSpec);
+      assert.equal(spec, undefined);
+      assert.deepEqual(base.operations, [{ operation: "weeklyTotals", effect: "read", arguments: ["weekStarting"] }]);
+      if (coverage.S1 === "retained") {
+        assert.deepEqual(scenarios.map(scenario => scenario.id), ["S2"]);
+        assert.deepEqual(base.coverage, { B1: { status: "retained", currentScenario: "S1" } });
+        assert.deepEqual(base.scenarios, []);
+        assert.equal(base.relatedChecks, undefined);
+        assert.equal(correction, undefined);
+        return incomplete;
+      }
+      assert.deepEqual(scenarios.map(scenario => scenario.id), ["S1", "S2"]);
+      assert.deepEqual(base.scenarios.map(scenario => scenario.id), ["B1"]);
       if (!correction) return incomplete;
+      assert.deepEqual(base.relatedChecks, { B1: [freshCheck.steps] });
       observeCorrection(correction);
       await correctionGate;
       return { ...incomplete, checks: [freshCheck] };

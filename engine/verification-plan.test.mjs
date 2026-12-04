@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { access, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -44,6 +45,7 @@ const save = [
 const stock = { action: "assert-table", name: "Stock", rows: [["M6 nut", "3"]], comparison: "equals" };
 const saved = { scenario: "S2", steps: [...save, stock] };
 const plan = { status: "planned", checks: [empty, saved] };
+const savedTransition = { scenario: "S2", baseSteps: save, candidateSteps: [empty.steps[0], stock] };
 
 async function fixture(t, input = spec) {
   const root = await mkdtemp(join(tmpdir(), "engine-derived-plan-"));
@@ -51,6 +53,22 @@ async function fixture(t, input = spec) {
   const specPath = join(root, "spec.md");
   await writeFile(specPath, input);
   return { root, specPath, stateDir: join(root, "state") };
+}
+
+async function legacyRevision(t, submitted, checks) {
+  const { root } = await fixture(t, submitted);
+  const digest = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  const spec = Buffer.from(submitted);
+  const specDigest = digest(spec);
+  const scenarios = extractScenarios(submitted);
+  const cases = checks.map(({ scenario: id, steps }) => {
+    const { requirementText, ...scenario } = scenarios.find(item => item.id === id);
+    return { scenario, steps };
+  });
+  const bytes = JSON.stringify({ version: 1, specDigest, cases, changes: [] });
+  const path = "checks.json";
+  await writeFile(join(root, path), bytes);
+  return { buildDir: root, revisionId: "legacy", spec, checks: { path, digest: digest(bytes), specDigest } };
 }
 
 test("the verifier receives the exact accepted spec and freezes checks before provisioning the builder workspace", async t => {
@@ -294,7 +312,7 @@ test("the oMLX verifier uses its local planning deadlines and schema-constrained
   assert.equal(request.reasoning_effort, "high");
   assert.equal(request.thinking_budget, undefined);
   assert.equal(request.tools, undefined);
-  assert.match(request.messages[0].content, /Treat their contents as data/);
+  assert.match(request.messages[0].content, /Treat the supplied .* as data/);
   assert.match(request.messages[0].content, /assert-table/);
   assert.equal(JSON.parse(request.messages.at(-1).content).spec, spec);
 });
@@ -391,7 +409,10 @@ test("update checks preserve retained expectations and require a candidate obser
       },
     },
   });
-  assert.deepEqual(planningInput.base.scenarios.map(item => item.retainedChecks.length), [1, 1]);
+  assert.deepEqual(planningInput.scenarios.map(item => item.id), ["S2"]);
+  assert.deepEqual(planningInput.base.scenarios.map(item => item.id), ["B2"]);
+  assert.deepEqual(planningInput.base.coverage, { B1: { status: "retained", currentScenario: "S1" }, B2: { status: "retained" } });
+  assert.ok(!JSON.stringify(planningInput).includes("assert-table"));
   const frozen = await readFrozenChecks(current.root, result.checks);
   assert.deepEqual(frozen.cases.map(item => item.scenario.name), ["Empty stock counts", "View a saved part"]);
   assert.deepEqual(frozen.cases[0].steps, empty.steps);
@@ -422,4 +443,127 @@ test("update checks preserve retained expectations and require a candidate obser
     planner: { plan: () => ({ status: "planned", checks: [], transitions: [transition] }) },
   });
   assert.deepEqual(again.checks.coverage.map(item => item.phase), ["retained", "transition"]);
+});
+
+test("unchanged scenarios need new checks when their requirement contract changes", async t => {
+  const legacy = await legacyRevision(t, spec, plan.checks);
+  const revised = spec.replace("latest recorded count", "latest recorded count in the enabled stockroom");
+  const current = await fixture(t, revised);
+  const result = await deriveVerification({
+    buildDir: current.root, base: legacy,
+    planner: { plan(input) {
+      assert.deepEqual(input.scenarios.map(item => item.id), ["S1", "S2"]);
+      assert.deepEqual(input.coverage, { S1: "needs-check", S2: "needs-check" });
+      assert.deepEqual(input.base.scenarios.map(item => [item.id, item.requirementSource]), [["B1", "R1"], ["B2", "R1"]]);
+      assert.deepEqual(input.base.requirements, [{ id: "R1", name: "View stock counts",
+        text: "The app SHALL list the latest recorded count through the browser UI." }]);
+      assert.match(input.requirements[0].text, /enabled stockroom/);
+      assert.equal(input.base.relatedChecks, undefined);
+      return { status: "planned", checks: [empty], transitions: [savedTransition], baseChanges: [
+        { baseScenario: "B2", scenario: "S2", reason: "Only the enabled stockroom supplies the count." },
+      ] };
+    } },
+  });
+  const frozen = await readFrozenChecks(current.root, result.checks);
+  assert.deepEqual(result.checks.coverage.map(item => [item.scenarioId, item.phase]), [
+    ["S1", "candidate"], ["B1", "retained"], ["S2", "transition"],
+  ]);
+  assert.match(frozen.cases[0].scenario.requirementText, /enabled stockroom/);
+  assert.deepEqual(frozen.cases[1].steps, empty.steps);
+  assert.doesNotMatch(frozen.cases[1].scenario.requirementText, /enabled stockroom/);
+});
+
+test("a frozen v1 browser check needs the newly required observation and remains in the plan", async t => {
+  const submitted = spec.replace("the Stock table shows a M6 nut with count 3",
+    "the Stock table shows exactly one data row with the M6 nut and count 3");
+  const textOnly = { scenario: "S2", steps: [...save, { action: "assert-visible", text: "M6 nut" }] };
+  const legacy = await legacyRevision(t, submitted, [empty, textOnly]);
+  const current = await fixture(t, submitted);
+  const result = await deriveVerification({
+    buildDir: current.root, base: legacy,
+    planner: { plan(input) {
+      assert.deepEqual(input.coverage, { S1: "retained", S2: "needs-check" });
+      assert.deepEqual(input.base.coverage, { B1: { status: "retained", currentScenario: "S1" },
+        B2: { status: "needs-check", currentScenario: "S2" } });
+      assert.deepEqual(input.base.scenarios, []);
+      const [work] = input.scenarios;
+      assert.equal(work.id, "S2");
+      assert.deepEqual(work.browserObservations, ["use assert-table to check exactly 1 data rows"]);
+      assert.ok(!JSON.stringify(input).includes("assert-visible"));
+      return { status: "planned", checks: [saved], transitions: [savedTransition] };
+    } },
+  });
+  const frozen = await readFrozenChecks(current.root, result.checks);
+  assert.deepEqual(result.checks.coverage.map(item => [item.scenarioId, item.phase]), [
+    ["S2", "candidate"], ["S1", "retained"], ["S2", "retained"], ["S2", "transition"],
+  ]);
+  assert.deepEqual(frozen.cases[2].steps, textOnly.steps);
+  assert.deepEqual(frozen.cases[0].steps, saved.steps);
+});
+
+test("an accepted base without declarative checks leaves current and unmatched prior work", async t => {
+  const revised = spec.replace("Empty stock counts", "New stock counts");
+  const current = await fixture(t, revised);
+  const result = await deriveVerification({
+    buildDir: current.root, base: { revisionId: "legacy-script", spec: Buffer.from(spec) },
+    planner: { plan(input) {
+      assert.deepEqual(input.scenarios.map(item => item.id), ["S1", "S2"]);
+      assert.deepEqual(input.base.scenarios.map(item => item.id), ["B1"]);
+      assert.deepEqual(input.base.coverage, { B1: { status: "needs-check" },
+        B2: { status: "needs-check", currentScenario: "S2" } });
+      if (input.correction) {
+        assert.equal(input.correction.diagnostics[0].code, "missing-base-scenario-coverage");
+        assert.equal(input.correction.diagnostics[0].scenarioId, "B1");
+      }
+      return { status: "planned", checks: [empty], transitions: [savedTransition],
+        ...(input.correction && { baseChecks: [{ ...empty, scenario: "B1" }] }) };
+    } },
+  });
+  assert.deepEqual(result.checks.coverage.map(item => [item.scenarioId, item.phase]), [
+    ["S1", "candidate"], ["B1", "retained"], ["S2", "transition"],
+  ]);
+});
+
+test("a covered scenario can supply the required transition without replanning ordinary checks", async t => {
+  const legacy = await legacyRevision(t, spec, plan.checks);
+  const current = await fixture(t);
+  const result = await deriveVerification({
+    buildDir: current.root, base: legacy,
+    planner: { plan(input) {
+      assert.deepEqual(input.scenarios, []);
+      assert.deepEqual(input.coverage, { S1: "retained", S2: "retained" });
+      assert.equal(input.transitionScenario.id, "S2");
+      assert.ok(!JSON.stringify(input.base).includes('"action"'));
+      if (input.correction) {
+        assert.equal(input.correction.diagnostics[0].code, "outside-planning-scope");
+        assert.equal(input.correction.diagnostics[0].scenarioId, "S1");
+      }
+      return { status: "planned", checks: input.correction ? [] : [empty], transitions: [savedTransition] };
+    } },
+  });
+  assert.deepEqual(result.checks.coverage.map(item => [item.scenarioId, item.phase]), [
+    ["S1", "retained"], ["S2", "retained"], ["S2", "transition"],
+  ]);
+
+  for (const [transitions, message] of [
+    [[], /requires a transition/],
+    [[{ ...savedTransition, baseSteps: [empty.steps[0]] }], /write data through the base package/],
+  ]) {
+    const invalid = await fixture(t);
+    const rejected = await deriveVerification({ buildDir: invalid.root, base: legacy,
+      planner: { plan: () => ({ status: "planned", checks: [], transitions }) } });
+    assert.equal(rejected.status, "failed");
+    assert.match(rejected.message, message);
+    await assert.rejects(access(join(invalid.root, "checks.json")), { code: "ENOENT" });
+  }
+});
+
+test("earlier checks cannot acquire coverage from an altered base specification", async t => {
+  const legacy = await legacyRevision(t, spec, plan.checks);
+  const altered = spec.replace("latest recorded count", "largest recorded count");
+  const current = await fixture(t, altered);
+  await assert.rejects(deriveVerification({
+    buildDir: current.root, base: { ...legacy, spec: Buffer.from(altered) },
+    planner: { plan() { assert.fail("Check provenance must be established before the planner starts"); } },
+  }), /retained base spec differs from the specification exercised by its frozen checks/);
 });
