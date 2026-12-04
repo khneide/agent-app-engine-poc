@@ -29,7 +29,8 @@ For a new public build the service SHALL require only the behavioral OpenSpec. A
 
 #### Scenario: A proposed plan omits a submitted scenario
 - **WHEN** the verifier planner returns a plan that leaves a submitted scenario without an observable check
-- **THEN** the service keeps the rejected draft with the build and prompts the verifier planner once with the missing scenario and any relevant retained check references
+- **THEN** the service keeps the rejected draft with the build and prompts the verifier planner once for the missing check with the relevant acceptance context and retained check references
+- **AND** the service preserves untouched entries when merging the correction and validates the complete plan
 - **AND** if validation still fails, the build reports the remaining issues before opening a builder workspace or publishing a revision
 
 #### Scenario: A candidate implements an operation with the wrong effect

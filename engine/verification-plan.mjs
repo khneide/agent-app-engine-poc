@@ -47,6 +47,7 @@ const step = z.discriminatedUnion("action", [
 const steps = z.array(step).min(1).max(100);
 const fresh = z.strictObject({ scenario: id, steps });
 const transition = z.strictObject({ scenario: id, baseSteps: steps, candidateSteps: steps });
+const baseChange = z.strictObject({ baseScenario: id, scenario: id, reason: text });
 const transitions = z.array(transition).max(100);
 const maxPlanningAttempts = 2;
 
@@ -54,7 +55,7 @@ const planned = z.strictObject({
   status: z.literal("planned"),
   checks: z.array(fresh).max(100),
   baseChecks: z.array(fresh).max(100).optional(),
-  baseChanges: z.array(z.strictObject({ baseScenario: id, scenario: id, reason: text })).max(100).optional(),
+  baseChanges: z.array(baseChange).max(100).optional(),
   transitions: transitions.optional(),
 });
 const unresolved = [
@@ -67,6 +68,17 @@ export const revisionVerificationPlanSchema = z.discriminatedUnion("status", [
   planned.extend({ transitions: transitions.min(1) }),
   ...unresolved,
 ]);
+
+const sectionSchemas = { checks: fresh, baseChecks: fresh, baseChanges: baseChange, transitions: transition };
+const selectorName = section => section === "baseChanges" ? "baseScenario" : "scenario";
+
+export function verificationCorrectionSchema(sections = Object.keys(sectionSchemas)) {
+  const groups = Object.fromEntries(sections.map(section => {
+    const entry = sectionSchemas[section].omit({ [selectorName(section)]: true });
+    return [section, z.array(z.strictObject({ scenario: id, entries: z.array(entry).max(100) })).max(100).optional()];
+  }));
+  return z.discriminatedUnion("status", [z.strictObject({ status: z.literal("corrected"), ...groups }), ...unresolved]);
+}
 
 function extractSpec(spec) {
   const scenarios = [];
@@ -143,9 +155,10 @@ function coversOutcome(steps) {
 }
 
 class PlanRejection extends Error {
-  constructor(diagnostics) {
+  constructor(diagnostics, targets) {
     super(diagnostics.map(({ message }) => message).join("\n"));
     this.diagnostics = diagnostics;
+    this.targets = targets;
   }
 }
 
@@ -267,13 +280,32 @@ function requireScope(allowed, scenario, message) {
   return scenario;
 }
 
-function buildCases(plan, scenarios, prior, scope) {
-  const cases = plan.checks.map(({ scenario: id, steps }) => {
+function buildCases(plan, scenarios, prior, scope, base) {
+  const rejections = [];
+  if (base && !plan.transitions?.length) {
+    const upgrades = scope.transitionTargets.filter(describesBaseData);
+    const [scenario] = upgrades.length === 1 ? upgrades : scope.transitionTargets.length === 1 ? scope.transitionTargets : [];
+    rejections.push(new PlanRejection([{
+      code: "missing-transition", message: "Update verification requires a transition on data created by the base package.",
+    }], scenario && [{ section: "transitions", scenario: scenario.id }]));
+  }
+  function validateEntry(section, scenario, index, validate) {
+    try {
+      return [validate()];
+    } catch (error) {
+      if (!(error instanceof PlanRejection)) throw error;
+      error.targets = [{ section, scenario, index }];
+      rejections.push(error);
+      return [];
+    }
+  }
+
+  const cases = plan.checks.flatMap(({ scenario: id, steps }, index) => validateEntry("checks", id, index, () => {
     const scenario = requireScope(scope.current, scenarioById(scenarios, id), "reuse the retained checks for this scenario.");
     return freshCase(scenario, steps);
-  });
+  }));
   const replaced = new Set();
-  const changes = (plan.baseChanges ?? []).map(change => {
+  const changes = (plan.baseChanges ?? []).flatMap((change, index) => validateEntry("baseChanges", change.baseScenario, index, () => {
     const { currentScenario, scenario: baseScenario } = priorDetails(scenarioById(prior, change.baseScenario));
     const scenario = scenarioById(scenarios, change.scenario);
     if (currentScenario) {
@@ -282,16 +314,18 @@ function buildCases(plan, scenarios, prior, scope) {
     if (replaced.has(baseScenario.id)) rejectScenarioCheck(baseScenario, "replace the base expectation only once.");
     replaced.add(baseScenario.id);
     return { baseScenario, scenario, reason: change.reason };
-  });
+  }));
 
-  for (const { scenario, steps } of plan.baseChecks ?? []) {
-    const item = requireScope(scope.baseChecks, scenarioById(prior, scenario),
-      "reuse the retained checks or cover the matching current scenario.");
-    const { scenario: baseScenario } = priorDetails(item);
-    if (replaced.has(scenario)) {
-      rejectScenarioCheck(baseScenario, "remove the separate base check for this replaced expectation.");
-    }
-    cases.push(freshCase(baseScenario, steps, true));
+  for (const [index, { scenario, steps }] of (plan.baseChecks ?? []).entries()) {
+    cases.push(...validateEntry("baseChecks", scenario, index, () => {
+      const item = requireScope(scope.baseChecks, scenarioById(prior, scenario),
+        "reuse the retained checks or cover the matching current scenario.");
+      const { scenario: baseScenario } = priorDetails(item);
+      if (replaced.has(scenario)) {
+        rejectScenarioCheck(baseScenario, "remove the separate base check for this replaced expectation.");
+      }
+      return freshCase(baseScenario, steps, true);
+    }));
   }
 
   for (const item of prior) {
@@ -305,30 +339,52 @@ function buildCases(plan, scenarios, prior, scope) {
     }
   }
 
-  for (const { scenario: id, baseSteps, candidateSteps } of plan.transitions ?? []) {
-    const scenario = requireScope(scope.transitionTargets, scenarioById(scenarios, id),
-      "use a current worklist scenario or the supplied transition scenario for the upgrade check.");
-    const flow = validateSteps(baseSteps, scenario);
-    validateSteps(candidateSteps, scenario, { ...flow, page: false, called: false, generation: flow.generation + 1 });
-    if (!writesData(baseSteps)) {
-      rejectScenarioCheck(scenario, "a transition must write data through the base package.");
-    }
-    if (!coversOutcome(candidateSteps)) rejectScenarioCheck(scenario, "assert the outcome after the upgrade.");
-    cases.push({ scenario, baseSteps, candidateSteps });
+  for (const [index, { scenario: id, baseSteps, candidateSteps }] of (plan.transitions ?? []).entries()) {
+    cases.push(...validateEntry("transitions", id, index, () => {
+      const scenario = requireScope(scope.transitionTargets, scenarioById(scenarios, id),
+        "use a current worklist scenario or the supplied transition scenario for the upgrade check.");
+      const flow = validateSteps(baseSteps, scenario);
+      validateSteps(candidateSteps, scenario, { ...flow, page: false, called: false, generation: flow.generation + 1 });
+      if (!writesData(baseSteps)) {
+        rejectScenarioCheck(scenario, "a transition must write data through the base package.");
+      }
+      if (!coversOutcome(candidateSteps)) rejectScenarioCheck(scenario, "assert the outcome after the upgrade.");
+      return { scenario, baseSteps, candidateSteps };
+    }));
   }
 
   const missingBase = prior.filter(scenario => !replaced.has(scenario.id)
     && !cases.some(item => sameScenario(item.scenario, scenario)));
   const missingCurrent = scenarios.filter(scenario => !cases.some(item => item.scenario.id === scenario.id
     && sameScenario(item.scenario, scenario)));
+  const browserIssues = browserDiagnostics(cases, scenarios, prior, changes);
   const diagnostics = [
+    ...rejections.flatMap(error => error.diagnostics),
     ...missingBase.map(scenario => scenarioDiagnostic("missing-base-scenario-coverage", scenario,
       `Acceptance plan must preserve or explicitly replace the base scenario ${scenario.name}.`)),
     ...missingCurrent.map(scenario => scenarioDiagnostic("missing-scenario-coverage", scenario,
       `Acceptance plan does not cover scenario ${scenario.name}. Add a check or transition for ${scenario.id}.`)),
-    ...browserDiagnostics(cases, scenarios, prior, changes),
+    ...browserIssues,
   ];
-  if (diagnostics.length) throw new PlanRejection(diagnostics);
+  if (diagnostics.length) {
+    if (rejections.some(error => !error.targets)) throw new PlanRejection(diagnostics);
+    const invalidEntries = rejections.flatMap(error => error.targets);
+    const currentTargets = [...missingCurrent.map(({ id }) => id), ...browserIssues.map(issue => issue.scenarioId)]
+      .filter(id => id.startsWith("S")).map(id => {
+        const scenario = scenarios.find(item => item.id === id);
+        const alreadyTransition = plan.transitions?.some(item => item.scenario === id);
+        const missingUpgrade = base && describesBaseData(scenario) && missingCurrent.includes(scenario);
+        return { section: alreadyTransition || missingUpgrade ? "transitions" : "checks", scenario: id };
+      });
+    const baseTargets = [...missingBase, ...prior.filter(item => browserIssues.some(issue => issue.scenarioId === item.id))]
+      .filter(item => !item.currentScenario).flatMap(({ id }) => [
+        { section: "baseChecks", scenario: id }, { section: "baseChanges", scenario: id },
+      ]);
+    // Keep valid siblings when replacing the specific invalid entries can supply the missing coverage.
+    const coverageTargets = [...currentTargets, ...baseTargets].filter(target => !invalidEntries.some(item =>
+      item.section === target.section && item.scenario === target.scenario));
+    throw new PlanRejection(diagnostics, [...invalidEntries, ...coverageTargets]);
+  }
   return { status: "planned", cases, changes };
 }
 
@@ -354,9 +410,14 @@ function browserDiagnostics(cases, scenarios, prior, changes) {
 function validateDraft(draft, scenarios, prior, base, scope) {
   const parsed = verificationPlanSchema.safeParse(draft);
   if (!parsed.success) {
-    throw new PlanRejection(parsed.error.issues.map(({ path, message }) => ({
+    const issues = parsed.error.issues;
+    const targets = draft?.status === "planned" && issues.map(({ path: [section, index] }) => {
+      const scenario = draft[section]?.[index]?.[selectorName(section)];
+      return Number.isInteger(index) && typeof scenario === "string" && { section, scenario, index };
+    });
+    throw new PlanRejection(issues.map(({ path, message }) => ({
       code: "invalid-plan-shape", message: path.length ? `${path.join(".")}: ${message}` : message,
-    })));
+    })), targets && targets.every(Boolean) ? targets : undefined);
   }
   const plan = parsed.data;
   if (plan.status !== "planned") {
@@ -371,22 +432,19 @@ function validateDraft(draft, scenarios, prior, base, scope) {
       message: `${scenario.name}: ${plan.reason}`,
     };
   }
-  if (base && !plan.transitions?.length) {
-    throw new PlanRejection([{
-      code: "missing-transition", message: "Update verification requires a transition on data created by the base package.",
-    }]);
-  }
   if (!base && plan.transitions?.length) {
     throw new PlanRejection([{
       code: "unexpected-transition", message: "A new build cannot have base-package transitions.",
     }]);
   }
-  return buildCases(plan, scenarios, prior, scope);
+  return buildCases(plan, scenarios, prior, scope, base);
 }
 
 function correctionDiagnostic(diagnostic, scenarios, prior) {
+  if (!diagnostic.scenarioId) return diagnostic;
   const current = scenarios.find(scenario => scenario.id === diagnostic.scenarioId);
-  const named = prior.filter(scenario => scenario.id === diagnostic.scenarioId || scenario.name === current?.name);
+  const named = prior.filter(scenario => scenario.id === diagnostic.scenarioId
+    || scenario.currentScenario?.id === diagnostic.scenarioId || scenario.name === current?.name);
   const related = named.length ? named : prior.filter(scenario => scenario.requirement === current?.requirement);
   if (!related.length) return diagnostic;
   const relatedBaseScenarios = related.map(({ id, name, retainedChecks }) => ({
@@ -461,14 +519,141 @@ function planningInput(spec, current, baseSpec, base, prior, scope) {
   };
 }
 
-function correctionInput(input, correction, prior) {
-  if (!input.base) return { ...input, correction };
-  const relatedIds = new Set(correction.diagnostics.flatMap(issue =>
+function relatedBaseIds(diagnostics) {
+  return new Set(diagnostics.flatMap(issue =>
     (issue.relatedBaseScenarios ?? []).map(item => item.scenarioId)));
+}
+
+function withRelatedChecks(base, relatedIds, prior) {
   const relatedChecks = Object.fromEntries(prior.filter(({ id, retainedChecks, currentScenario, covered }) =>
     relatedIds.has(id) && retainedChecks.length && (!currentScenario || !covered))
     .map(({ id, retainedChecks }) => [id, retainedChecks]));
-  return { ...input, base: { ...input.base, ...(Object.keys(relatedChecks).length && { relatedChecks }) }, correction };
+  return { ...base, ...(Object.keys(relatedChecks).length && { relatedChecks }) };
+}
+
+function relatedCurrentScenarios(earlier, scenarios) {
+  const matching = scenarios.filter(scenario => scenario.name === earlier.name || scenario.body === earlier.body);
+  return matching.length ? matching : scenarios.filter(scenario => scenario.requirement === earlier.requirement);
+}
+
+function correctionTargets(targets, draft, scope, current) {
+  if (!targets?.length) return;
+  const allowed = { checks: scope.current, baseChecks: scope.baseChecks, baseChanges: scope.carried,
+    transitions: scope.transitionTargets };
+  const groups = {};
+  for (const { section, scenario, index } of targets) {
+    const matched = Object.hasOwn(allowed, section) && allowed[section].find(item => item.id === scenario);
+    if (!matched) return;
+    const entries = draft[section] ?? [];
+    const matching = index === undefined
+      ? entries.flatMap((entry, index) => entry[selectorName(section)] === scenario ? [index] : [])
+      : [index];
+    if (section === "baseChanges" && !relatedCurrentScenarios(matched, current.scenarios).length
+        && !matching.some(index => current.scenarios.some(item => item.id === entries[index].scenario))) return;
+    const selectors = groups[section] ??= new Map();
+    const indexes = selectors.get(scenario) ?? [];
+    selectors.set(scenario, [...new Set([...indexes, ...matching])].sort((a, b) => a - b));
+  }
+  return groups;
+}
+
+function scopedCorrectionInput(input, draft, diagnostics, targets, current, prior, scope) {
+  const relatedIds = relatedBaseIds(diagnostics);
+  const currentIds = new Set();
+  const earlierIds = new Set(relatedIds);
+  const requested = Object.fromEntries(Object.entries(targets).map(([section, selectors]) => [section,
+    [...selectors].map(([scenario, indexes]) => {
+      const entries = indexes.map(index => draft[section][index]);
+      (scenario.startsWith("S") ? currentIds : earlierIds).add(scenario);
+      for (const entry of section === "baseChanges" ? entries : []) currentIds.add(entry.scenario);
+      return { scenario, entries };
+    }),
+  ]));
+  const earlier = prior.filter(item => earlierIds.has(item.id));
+  if (targets.baseChanges) {
+    for (const item of earlier.filter(item => targets.baseChanges.has(item.id))) {
+      for (const scenario of relatedCurrentScenarios(item, current.scenarios)) {
+        currentIds.add(scenario.id);
+      }
+    }
+  }
+  const affected = current.scenarios.filter(item => currentIds.has(item.id));
+  const carried = input.base?.scenarios.filter(item => earlierIds.has(item.id)) ?? [];
+  const names = new Set([...affected, ...earlier].map(item => item.requirement));
+  const correction = { mode: "scoped", diagnostics, targets: requested };
+  const context = {
+    context: current.context,
+    requirements: current.requirements.filter(item => names.has(item.name)),
+    scenarios: affected.map(scenario => plannerScenario(scenario, scope.inherited.get(scenario.id)?.missing)),
+    correction,
+  };
+  if (!input.base) return context;
+  const operations = priorOperations(earlier);
+  return {
+    ...context,
+    coverage: Object.fromEntries(affected.map(({ id }) => [id, input.coverage[id]])),
+    base: withRelatedChecks({
+      revisionId: input.base.revisionId,
+      context: input.base.context,
+      requirements: input.base.requirements.filter(item => earlier.some(scenario =>
+        scenario.requirement === item.name && scenario.requirementText === item.text)),
+      scenarios: carried,
+      coverage: Object.fromEntries(earlier.map(({ id }) => [id, input.base.coverage[id]])),
+      ...(targets.transitions && { operations: operations.length ? operations : input.base.operations }),
+    }, relatedIds, prior),
+  };
+}
+
+function correctionInput(input, evidence, targets, current, prior, scope) {
+  if (targets) return scopedCorrectionInput(input, evidence.previousDraft, evidence.diagnostics, targets, current, prior, scope);
+  const correction = { mode: "replacement", ...evidence };
+  if (!input.base) return { ...input, correction };
+  return { ...input, base: withRelatedChecks(input.base, relatedBaseIds(evidence.diagnostics), prior), correction };
+}
+
+const correctionSchema = verificationCorrectionSchema();
+
+function rejectCorrectionTarget(section, scenario) {
+  throw new PlanRejection([{
+    code: "outside-correction-scope", scenarioId: scenario,
+    message: `Acceptance plan correction cannot change ${scenario} in ${section}.`,
+  }]);
+}
+
+function applyCorrection(draft, response, targets) {
+  const parsed = correctionSchema.safeParse(response);
+  if (!parsed.success) {
+    throw new PlanRejection(parsed.error.issues.map(({ path, message }) => ({
+      code: "invalid-correction-shape", message: path.length ? `${path.join(".")}: ${message}` : message,
+    })));
+  }
+  const { status, ...updates } = parsed.data;
+  if (status !== "corrected") {
+    if (!Object.values(targets).some(selectors => selectors.has(parsed.data.scenario))) {
+      rejectCorrectionTarget("terminal outcome", parsed.data.scenario);
+    }
+    return parsed.data;
+  }
+  const merged = { ...draft };
+  for (const [section, groups] of Object.entries(updates)) {
+    if (!groups?.length) continue;
+    const edited = new Set();
+    const replacement = new Map();
+    const appended = [];
+    for (const { scenario, entries } of groups) {
+      const positions = targets[section]?.get(scenario);
+      if (!positions || edited.has(scenario)) rejectCorrectionTarget(section, scenario);
+      edited.add(scenario);
+      const revised = entries.map(entry => ({ [selectorName(section)]: scenario, ...entry }));
+      if (!positions.length) appended.push(...revised);
+      // Extra entries follow the final selected position. Other entries keep their relative order.
+      for (const [index, position] of positions.entries()) {
+        replacement.set(position, index === positions.length - 1 ? revised.slice(index) : revised.slice(index, index + 1));
+      }
+    }
+    merged[section] = [...(draft[section] ?? []).flatMap((entry, index) => replacement.get(index) ?? [entry]), ...appended];
+  }
+  return merged;
 }
 
 async function freezeChecks({ buildDir, specBytes, base, cases, changes }) {
@@ -496,6 +681,12 @@ async function freezeChecks({ buildDir, specBytes, base, cases, changes }) {
   return { status: "planned", checks: identity };
 }
 
+async function retainPlanningEvidence(buildDir, file, evidence) {
+  const directory = join(buildDir, "verification-planning");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(join(directory, file), `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+}
+
 export async function deriveVerification({ buildDir, planner, base }) {
   const specBytes = await readFile(join(buildDir, "spec.md"));
   const spec = specBytes.toString("utf8");
@@ -509,25 +700,37 @@ export async function deriveVerification({ buildDir, planner, base }) {
   const scope = planningScope(current.scenarios, prior);
   const input = planningInput(spec, current, baseSpec, base, prior, scope);
 
-  let correction, latestRejection;
+  let correction, targets, latestRejection;
   const started = performance.now();
   for (let attempt = 1; attempt <= maxPlanningAttempts; attempt += 1) {
-    const draft = await planner.plan(correction ? correctionInput(input, correction, prior) : input,
+    const request = correction ? correctionInput(input, correction, targets, current, prior, scope) : input;
+    if (correction) await retainPlanningEvidence(buildDir, `correction-request-${attempt}.json`, request);
+    const response = await planner.plan(request,
       { elapsedMs: Math.floor(performance.now() - started) });
+    if (correction) {
+      await retainPlanningEvidence(buildDir, `correction-${attempt}.json`, {
+        mode: request.correction.mode, response: response ?? null,
+      });
+    }
+    let draft = response;
     let result;
     try {
+      if (targets) draft = applyCorrection(correction.previousDraft, response, targets);
       result = validateDraft(draft, current.scenarios, prior, base, scope);
     } catch (error) {
       if (!(error instanceof PlanRejection)) throw error;
       latestRejection = error;
+      const targetIds = [...new Set(error.targets?.map(target => target.scenario))];
+      const scenario = targetIds.length === 1 && [...current.scenarios, ...prior].find(item => item.id === targetIds[0]);
       correction = {
         previousDraft: draft ?? null,
-        diagnostics: error.diagnostics.map(diagnostic => correctionDiagnostic(diagnostic, current.scenarios, prior)),
+        diagnostics: error.diagnostics.map(diagnostic => correctionDiagnostic(
+          !diagnostic.scenarioId && scenario ? { ...diagnostic, scenarioId: scenario.id, scenario: scenario.name } : diagnostic,
+          current.scenarios, prior,
+        )),
       };
-      const directory = join(buildDir, "verification-planning");
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      await writeFile(join(directory, `rejected-${attempt}.json`), `${JSON.stringify(correction, null, 2)}\n`,
-        { mode: 0o600, flag: "wx" });
+      await retainPlanningEvidence(buildDir, `rejected-${attempt}.json`, correction);
+      if (attempt < maxPlanningAttempts) targets = correctionTargets(error.targets, draft, scope, current);
       continue;
     }
     if (result.status !== "planned") return result;

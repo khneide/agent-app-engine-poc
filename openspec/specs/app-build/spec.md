@@ -79,18 +79,31 @@ The service SHALL check the candidate package against the build's acceptance che
 - **AND** a full inspection can still retrieve the complete build record with all attempts and observations
 
 ### Requirement: Correct rejected acceptance plans before generation
-When deriving acceptance checks, the service SHALL allow one corrective retry of a draft rejected by the engine's plan validation within the original build and planning deadline. It SHALL retain rejected drafts and diagnostics as private build evidence. Only a validated plan SHALL be frozen and used for verification. A valid request for clarification or report of an unsupported scenario SHALL remain terminal.
+The service SHALL allow one corrective retry within the original planning deadline. When validation identifies safe section and scenario targets, it SHALL request scoped edits, preserve untouched entries, and validate the merged plan. Otherwise it SHALL request a complete replacement. The service SHALL retain rejected drafts, diagnostics, and corrections privately and freeze only a validated plan. Valid clarification and unsupported outcomes SHALL remain terminal.
 
 #### Scenario: Correct an incomplete revision plan under the accepted build ID
 - **GIVEN** a revised submission rewords a checked base scenario and includes an upgrade scenario
 - **WHEN** a draft covers the upgrade scenario but omits the reworded scenario
-- **THEN** the independent planner receives the rejected draft, the missing scenario's ID and name, and a reference to the relevant retained base check
-- **AND** if the corrected draft passes validation, the service freezes its checks and continues under the original build ID with the same submitted specification and base revision
+- **THEN** the independent planner receives the missing scenario's check target, diagnostic, required acceptance context, and a reference to the relevant retained base check
+- **AND** the service keeps the existing upgrade transition out of the corrective request and preserves its entries when merging the new check
+- **AND** if the merged plan passes validation, the service freezes its checks and continues under the original build ID with the same submitted specification and base revision
 - **AND** the builder starts only after the checks are frozen
+
+#### Scenario: Correct a malformed check while keeping valid entries
+- **GIVEN** validation identifies a malformed entry in a section and the draft has valid checks for the same scenario or for other scenarios
+- **WHEN** the planner supplies a scoped correction for that entry
+- **THEN** the service merges it without changing the other entries or their order
+- **AND** the service validates the complete merged plan before freezing it
+
+#### Scenario: Correct a draft with no safe edit location
+- **GIVEN** the validator finds a malformed top-level plan without an attributable scenario ID
+- **WHEN** the service requests its one correction
+- **THEN** the planner receives the complete planning context and rejected draft for a replacement
+- **AND** the service validates the replacement within the remaining planning time
 
 #### Scenario: Exhaust the planning correction budget
 - **GIVEN** the independent planner returns a draft that fails validation
-- **WHEN** its corrective retry also fails validation
+- **WHEN** its corrective retry edits outside the permitted scope or leaves the plan invalid
 - **THEN** the build fails during verification planning and reports the remaining issues
 - **AND** the service freezes no checks, starts no builder, and publishes no revision
 

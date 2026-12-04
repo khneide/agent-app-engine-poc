@@ -133,7 +133,8 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   let plans = 0;
   const options = {
     stateDir, port: 0, maxRepairs: 0,
-    verificationPlanner: { async plan({ spec, scenarios, coverage, base, correction }) {
+    verificationPlanner: { async plan(input) {
+      const { spec, scenarios, coverage, base, correction } = input;
       plans += 1;
       if (!base) {
         assert.equal(spec, submitted);
@@ -141,7 +142,9 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
         return { status: "planned", checks: [freshCheck] };
       }
       assert.equal(spec, undefined);
-      assert.deepEqual(base.operations, [{ operation: "weeklyTotals", effect: "read", arguments: ["weekStarting"] }]);
+      if (!correction) {
+        assert.deepEqual(base.operations, [{ operation: "weeklyTotals", effect: "read", arguments: ["weekStarting"] }]);
+      }
       if (coverage.S1 === "retained") {
         assert.deepEqual(scenarios.map(scenario => scenario.id), ["S2"]);
         assert.deepEqual(base.coverage, { B1: { status: "retained", currentScenario: "S1" } });
@@ -150,13 +153,18 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
         assert.equal(correction, undefined);
         return incomplete;
       }
-      assert.deepEqual(scenarios.map(scenario => scenario.id), ["S1", "S2"]);
       assert.deepEqual(base.scenarios.map(scenario => scenario.id), ["B1"]);
-      if (!correction) return incomplete;
+      if (!correction) {
+        assert.deepEqual(scenarios.map(scenario => scenario.id), ["S1", "S2"]);
+        return incomplete;
+      }
+      assert.deepEqual(scenarios.map(scenario => scenario.id), ["S1"]);
       assert.deepEqual(base.relatedChecks, { B1: [freshCheck.steps] });
-      observeCorrection(correction);
+      assert.equal(base.operations, undefined);
+      assert.ok(!JSON.stringify(input).includes("bench press"));
+      observeCorrection(input);
       await correctionGate;
-      return { ...incomplete, checks: [freshCheck] };
+      return { status: "corrected", checks: [{ scenario: "S1", entries: [{ steps: freshCheck.steps }] }] };
     } },
     builder: {
       identity: { provider: "scripted", model: "workout" },
@@ -215,12 +223,13 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   const update = await call(client, "submit_build", updateRequest);
   assert.equal(update.status, "accepted");
   assert.equal(update.baseRevisionId, published.revisionId);
-  const correction = await Promise.race([
+  const correctionRequest = await Promise.race([
     correctionRequested,
     delay(5_000, undefined, { ref: false }).then(() => assert.fail("Verification planning did not request a correction.")),
   ]);
+  const correction = correctionRequest.correction;
   assert.deepEqual(correction, {
-    previousDraft: incomplete,
+    mode: "scoped", targets: { checks: [{ scenario: "S1", entries: [] }] },
     diagnostics: [{
       code: "missing-scenario-coverage", scenarioId: "S1", scenario: "An empty week has no entries",
       message: "Acceptance plan does not cover scenario An empty week has no entries. Add a check or transition for S1.",
@@ -236,7 +245,11 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   assert.equal(correcting.diagnostics, undefined);
   assert.equal(correcting.correction, undefined);
   assert.deepEqual(await call(client, "submit_build", updateRequest), { buildId: update.buildId, status: "generating" });
-  assert.deepEqual(JSON.parse(await readFile(join(buildDir, "verification-planning", "rejected-1.json"))), correction);
+  const evidence = join(buildDir, "verification-planning");
+  assert.deepEqual(JSON.parse(await readFile(join(evidence, "rejected-1.json"))), {
+    previousDraft: incomplete, diagnostics: correction.diagnostics,
+  });
+  assert.deepEqual(JSON.parse(await readFile(join(evidence, "correction-request-2.json"))), correctionRequest);
   await assert.rejects(access(join(buildDir, "workspace")), { code: "ENOENT" });
   await assert.rejects(access(join(buildDir, "checks.json")), { code: "ENOENT" });
   correct();
@@ -253,6 +266,8 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   const frozen = await readFrozenChecks(buildDir, revised.checks);
   assert.deepEqual(frozen.cases.map(({ scenario }) => scenario.id), ["S1", "B1", "S2"]);
   assert.deepEqual(frozen.cases[1].steps, freshCheck.steps);
+  assert.deepEqual(frozen.cases[2].baseSteps, incomplete.transitions[0].baseSteps);
+  assert.deepEqual(frozen.cases[2].candidateSteps, incomplete.transitions[0].candidateSteps);
   assert.equal(revised.verification.scenarios.find(scenario => scenario.phase === "transition").status, "passed");
   const revisionSummary = await call(client, "get_build", { buildId: update.buildId, view: "summary", includeSpec: true });
   assert.equal(revisionSummary.revisionId, revised.revisionId);

@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Agent } from "undici";
 import { buildDirectory, inspectBuild } from "./build.mjs";
 import { generatePackage } from "./generate.mjs";
@@ -46,6 +47,10 @@ const stock = { action: "assert-table", name: "Stock", rows: [["M6 nut", "3"]], 
 const saved = { scenario: "S2", steps: [...save, stock] };
 const plan = { status: "planned", checks: [empty, saved] };
 const savedTransition = { scenario: "S2", baseSteps: save, candidateSteps: [empty.steps[0], stock] };
+
+function corrected(section, { scenario, ...entry }) {
+  return { status: "corrected", [section]: [{ scenario, entries: [entry] }] };
+}
 
 async function fixture(t, input = spec) {
   const root = await mkdtemp(join(tmpdir(), "engine-derived-plan-"));
@@ -124,8 +129,12 @@ test("valid terminal outcomes stop immediately and invalid drafts exhaust the co
       const { stateDir, specPath } = await fixture(t);
       const builder = { get identity() { assert.fail("The builder should not start"); } };
       const requests = [];
+      const response = { status: "corrected" };
       const result = await generatePackage({
-        stateDir, specPath, builder, verificationPlanner: { plan(input) { requests.push(input); return outcome; } },
+        stateDir, specPath, builder, verificationPlanner: { plan(input) {
+          requests.push(input);
+          return input.correction ? response : outcome;
+        } },
       });
       assert.equal(result.stage, "verification-planning", JSON.stringify(result));
       assert.equal(result.revisionId, undefined);
@@ -146,13 +155,23 @@ test("valid terminal outcomes stop immediately and invalid drafts exhaust the co
       assert.equal(requests[0].correction, undefined);
       if (outcome.status === "planned") {
         assert.equal(requests.length, 2);
-        assert.deepEqual(requests[1].correction, { previousDraft: outcome, diagnostics: result.diagnostics });
-        assert.deepEqual((await readdir(evidenceDir)).sort(), ["rejected-1.json", "rejected-2.json"]);
+        const diagnostics = result.diagnostics.map(issue => ({ ...issue, scenarioId: "S2", scenario: "View a saved part" }));
+        assert.deepEqual(requests[1].correction, { mode: "scoped", diagnostics,
+          targets: { checks: [{ scenario: "S2", entries: outcome.checks.slice(1) }] } });
+        assert.deepEqual((await readdir(evidenceDir)).sort(), [
+          "correction-2.json", "correction-request-2.json", "rejected-1.json", "rejected-2.json",
+        ]);
         for (const number of [1, 2]) {
           const path = join(evidenceDir, `rejected-${number}.json`);
-          assert.deepEqual(JSON.parse(await readFile(path)), requests[1].correction);
+          assert.deepEqual(JSON.parse(await readFile(path)), { previousDraft: outcome, diagnostics });
           assert.equal((await stat(path)).mode & 0o777, 0o600);
         }
+        const evidencePath = join(evidenceDir, "correction-2.json");
+        assert.deepEqual(JSON.parse(await readFile(evidencePath)), { mode: "scoped", response });
+        assert.equal((await stat(evidencePath)).mode & 0o777, 0o600);
+        const requestPath = join(evidenceDir, "correction-request-2.json");
+        assert.deepEqual(JSON.parse(await readFile(requestPath)), requests[1]);
+        assert.equal((await stat(requestPath)).mode & 0o777, 0o600);
         assert.equal((await stat(evidenceDir)).mode & 0o777, 0o700);
       } else {
         assert.equal(requests.length, 1);
@@ -185,10 +204,106 @@ test("a provider failure stops planning and keeps its diagnostic even after a re
       assert.equal(result.message, failure);
       assert.equal(requests, rejectFirst ? 2 : 1);
       const path = join(buildDirectory(stateDir, result.buildId), "verification-planning");
-      if (rejectFirst) assert.deepEqual(await readdir(path), ["rejected-1.json"]);
+      if (rejectFirst) assert.deepEqual((await readdir(path)).sort(), ["correction-request-2.json", "rejected-1.json"]);
       else await assert.rejects(access(path), { code: "ENOENT" });
     });
   }
+});
+
+test("a malformed check is corrected in place and valid siblings stay in order", async t => {
+  const { root } = await fixture(t);
+  const broken = { ...saved, steps: [...save, { ...stock, rows: "M6 nut, 3" }] };
+  const sibling = { ...saved, steps: [...save, { ...stock, rows: [["M6 nut", "3"]], name: "Existing stock" }] };
+  const initial = { status: "planned", checks: [empty, broken, sibling] };
+  const repair = corrected("checks", saved);
+  let firstElapsed;
+  const result = await deriveVerification({ buildDir: root, planner: { async plan(input, { elapsedMs }) {
+    if (!input.correction) {
+      firstElapsed = elapsedMs;
+      await delay(20);
+      return initial;
+    }
+    assert.ok(elapsedMs - firstElapsed >= 15);
+    assert.equal(input.spec, undefined);
+    assert.deepEqual(input.scenarios.map(item => item.id), ["S2"]);
+    assert.deepEqual(input.correction.targets, { checks: [{ scenario: "S2", entries: [broken] }] });
+    assert.match(input.correction.diagnostics[0].message, /checks\.1\.steps\.4\.rows/);
+    assert.doesNotMatch(JSON.stringify(input), /Existing stock|No parts|Empty stock counts/);
+    return repair;
+  } } });
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.cases.map(item => item.steps), [empty.steps, saved.steps, sibling.steps]);
+  assert.deepEqual(JSON.parse(await readFile(join(root, "verification-planning", "correction-2.json"))), {
+    mode: "scoped", response: repair,
+  });
+});
+
+test("one scoped response can fix an invalid case and add missing coverage", async t => {
+  const { root } = await fixture(t);
+  const partial = { ...empty, steps: [empty.steps[0]] };
+  const result = await deriveVerification({ buildDir: root, planner: { plan({ correction }) {
+    if (!correction) return { status: "planned", checks: [partial] };
+    assert.deepEqual(correction.targets, { checks: [
+      { scenario: "S1", entries: [partial] }, { scenario: "S2", entries: [] },
+    ] });
+    assert.deepEqual(correction.diagnostics.map(issue => [issue.code, issue.scenarioId]), [
+      ["invalid-scenario-check", "S1"], ["missing-scenario-coverage", "S1"], ["missing-scenario-coverage", "S2"],
+    ]);
+    return { status: "corrected", checks: [corrected("checks", empty).checks[0], corrected("checks", saved).checks[0]] };
+  } } });
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.cases.map(item => item.steps), [empty.steps, saved.steps]);
+});
+
+test("a scoped correction permits one attempt and validates the complete result", async t => {
+  for (const [response, diagnostic] of [
+    [corrected("checks", empty), "outside-correction-scope"],
+    [corrected("transitions", savedTransition), "outside-correction-scope"],
+    [{ status: "corrected", checks: [{ scenario: "S2", entries: [{ steps: [stock] }] }] }, "invalid-scenario-check"],
+    [{ status: "needs-clarification", scenario: "S1", question: "What's the stockroom?" }, "outside-correction-scope"],
+  ]) {
+    const { root } = await fixture(t);
+    let attempts = 0;
+    const result = await deriveVerification({ buildDir: root, planner: { plan({ correction }) {
+      attempts += 1;
+      assert.ok(attempts <= 2);
+      return correction ? response : { status: "planned", checks: [empty] };
+    } } });
+    assert.equal(attempts, 2);
+    assert.equal(result.status, "failed");
+    assert.equal(result.diagnostics[0].code, diagnostic);
+    await assert.rejects(access(join(root, "checks.json")), { code: "ENOENT" });
+  }
+
+  const { root } = await fixture(t);
+  const result = await deriveVerification({ buildDir: root, planner: { plan({ correction }) {
+    return correction ? { status: "needs-clarification", scenario: "S2", question: "Which bin should be used?" }
+      : { status: "planned", checks: [empty] };
+  } } });
+  assert.deepEqual(result, { status: "needs-clarification", scenario: "View a saved part", question: "Which bin should be used?" });
+  await assert.rejects(access(join(root, "checks.json")), { code: "ENOENT" });
+});
+
+test("a malformed top-level draft uses the one available retry for a complete replacement", async t => {
+  const { root } = await fixture(t);
+  const malformed = { status: "planned", steps: [empty, saved] };
+  let attempts = 0;
+  const result = await deriveVerification({ buildDir: root, planner: { plan(input) {
+    attempts += 1;
+    if (attempts === 1) return malformed;
+    assert.equal(attempts, 2);
+    assert.equal(input.correction.mode, "replacement");
+    assert.deepEqual(input.correction.previousDraft, malformed);
+    assert.equal(input.spec, spec);
+    assert.deepEqual(input.scenarios.map(item => item.id), ["S1", "S2"]);
+    return plan;
+  } } });
+  assert.equal(attempts, 2);
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.cases.map(item => item.steps), [empty.steps, saved.steps]);
 });
 
 test("verification planning rejects visible-text substitutes for browser outcomes", async t => {
@@ -223,6 +338,7 @@ The browser page SHALL show the samples, their color, and their family.
         correction = retry;
         assert.equal(scenarios[0].browserObservations.length, 2);
         assert.equal(scenarios[1].browserObservations.length, 1);
+        if (retry) return { status: "corrected" };
         return {
           status: "planned",
           checks: [
@@ -272,7 +388,7 @@ test("a browser plan must compare complete ordered rows and all specified color 
     const { root } = await fixture(t, submission);
     const result = await deriveVerification({
       buildDir: root,
-      planner: { plan: () => ({ status: "planned", checks: [empty, {
+      planner: { plan: ({ correction }) => correction ? { status: "corrected" } : ({ status: "planned", checks: [empty, {
         scenario: "S2", steps: [...save, table, ...colorSteps],
       }] }) },
     });
@@ -348,7 +464,7 @@ test("an oMLX plan can finish beyond the HTTP client's header timeout and still 
   const planningBudget = planner.identity.settings.stages.plan.totalMs;
   assert.deepEqual(await planner.plan(input), plan);
   await assert.rejects(makePlanner(100).plan(input), /model request/);
-  const correction = { previousDraft: { status: "planned", checks: [empty] }, diagnostics: [] };
+  const correction = { mode: "scoped", targets: { checks: [{ scenario: "S2", entries: [] }] }, diagnostics: [] };
   await assert.rejects(planner.plan({ ...input, correction }, { elapsedMs: planningBudget - 100 }), /model request/);
   await assert.rejects(planner.plan({ ...input, correction }, { elapsedMs: planningBudget }), /planning deadline expired/);
 });
@@ -385,6 +501,15 @@ test("the Mastra verifier requires a transition in a planned revision response",
   await assert.rejects(planner.plan(input), /model request|complete declarative plan/);
   output = { status: "needs-clarification", scenario: "S2", question: "Which bin is used?" };
   assert.deepEqual(await planner.plan(input), output);
+
+  const scoped = { ...input, correction: { mode: "scoped", diagnostics: [], targets: {
+    checks: [{ scenario: "S1", entries: [] }],
+  } } };
+  output = corrected("checks", empty);
+  assert.deepEqual(await planner.plan(scoped), output);
+  const scopedPrompt = request.messages.map(message => message.content).join("\n");
+  assert.match(scopedPrompt, /"const":\s*"corrected"/);
+  assert.doesNotMatch(scopedPrompt, /"(?:baseSteps|candidateSteps|baseChanges|baseChecks|transitions)":/);
 });
 
 test("update checks preserve retained expectations and require a candidate observation after base writes", async t => {
@@ -424,7 +549,7 @@ test("update checks preserve retained expectations and require a candidate obser
   const broken = await fixture(t, changed);
   const rejected = await deriveVerification({
     buildDir: broken.root, base,
-    planner: { plan: () => ({
+    planner: { plan: ({ correction }) => correction ? { status: "corrected" } : ({
       status: "planned", checks: [], baseChanges: [changedExpectation], transitions: [{
         scenario: "S2",
         baseSteps: [{ action: "call", operation: "saveCount", effect: "write", arguments: {}, saveAs: "created" }],
@@ -507,21 +632,83 @@ test("an accepted base without declarative checks leaves current and unmatched p
   const result = await deriveVerification({
     buildDir: current.root, base: { revisionId: "legacy-script", spec: Buffer.from(spec) },
     planner: { plan(input) {
-      assert.deepEqual(input.scenarios.map(item => item.id), ["S1", "S2"]);
       assert.deepEqual(input.base.scenarios.map(item => item.id), ["B1"]);
-      assert.deepEqual(input.base.coverage, { B1: { status: "needs-check" },
-        B2: { status: "needs-check", currentScenario: "S2" } });
       if (input.correction) {
+        assert.deepEqual(input.scenarios.map(item => item.id), ["S1"]);
+        assert.deepEqual(input.base.coverage, { B1: { status: "needs-check" } });
         assert.equal(input.correction.diagnostics[0].code, "missing-base-scenario-coverage");
         assert.equal(input.correction.diagnostics[0].scenarioId, "B1");
+        return corrected("baseChecks", { ...empty, scenario: "B1" });
       }
-      return { status: "planned", checks: [empty], transitions: [savedTransition],
-        ...(input.correction && { baseChecks: [{ ...empty, scenario: "B1" }] }) };
+      assert.deepEqual(input.scenarios.map(item => item.id), ["S1", "S2"]);
+      assert.deepEqual(input.base.coverage, { B1: { status: "needs-check" },
+        B2: { status: "needs-check", currentScenario: "S2" } });
+      return { status: "planned", checks: [empty], transitions: [savedTransition] };
     } },
   });
   assert.deepEqual(result.checks.coverage.map(item => [item.scenarioId, item.phase]), [
     ["S1", "candidate"], ["B1", "retained"], ["S2", "transition"],
   ]);
+});
+
+test("a scoped correction can replace an earlier expectation using the revised scenario", async t => {
+  const changed = spec.replace('the browser shows the text "No parts"', 'the browser shows the text "Nothing stocked"');
+  const { root } = await fixture(t, changed);
+  const newEmpty = { ...empty, steps: [empty.steps[0], { action: "assert-visible", text: "Nothing stocked" }] };
+  const initial = { status: "planned", checks: [newEmpty], transitions: [savedTransition] };
+  const result = await deriveVerification({ buildDir: root,
+    base: { revisionId: "legacy-script", spec: Buffer.from(spec) }, planner: { plan(input) {
+      if (!input.correction) return initial;
+      assert.deepEqual(input.correction.targets, {
+        baseChecks: [{ scenario: "B1", entries: [] }], baseChanges: [{ scenario: "B1", entries: [] }],
+      });
+      assert.ok(input.scenarios.some(item => item.id === "S1" && item.body.includes("Nothing stocked")));
+      return { status: "corrected", baseChanges: [{ scenario: "B1", entries: [
+        { scenario: "S1", reason: "The revised empty inventory uses different text." },
+      ] }] };
+    } } });
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.changes.map(item => [item.baseScenario.id, item.scenario.id]), [["B1", "S1"]]);
+  assert.deepEqual(frozen.cases[0].steps, newEmpty.steps);
+  assert.deepEqual(frozen.cases[1].baseSteps, savedTransition.baseSteps);
+  assert.deepEqual(frozen.cases[1].candidateSteps, savedTransition.candidateSteps);
+});
+
+test("an earlier expectation without a trustworthy current anchor uses a complete replacement", async t => {
+  const revised = spec.replace("View stock counts", "Check inventory").replace("Empty stock counts", "Vacant bin")
+    .replace('the browser shows the text "No parts"', 'the browser shows the text "Nothing stocked"');
+  const { root } = await fixture(t, revised);
+  const newEmpty = { ...empty, steps: [empty.steps[0], { action: "assert-visible", text: "Nothing stocked" }] };
+  const initial = { status: "planned", checks: [newEmpty], transitions: [savedTransition] };
+  const result = await deriveVerification({ buildDir: root,
+    base: { revisionId: "legacy-script", spec: Buffer.from(spec) }, planner: { plan({ scenarios, correction }) {
+      if (!correction) return initial;
+      assert.equal(correction.mode, "replacement");
+      assert.deepEqual(correction.previousDraft, initial);
+      assert.deepEqual(scenarios.map(item => item.id), ["S1", "S2"]);
+      return { ...initial, baseChanges: [{ baseScenario: "B1", scenario: "S1", reason: "The empty text changed." }],
+        baseChecks: [{ ...saved, scenario: "B2" }] };
+    } } });
+  assert.equal(result.status, "planned", result.message);
+});
+
+test("a scoped transition correction keeps the retained cases and still requires a base write", async t => {
+  const base = await legacyRevision(t, spec, plan.checks);
+  const { root } = await fixture(t);
+  const broken = { ...savedTransition, baseSteps: [empty.steps[0]] };
+  const result = await deriveVerification({ buildDir: root, base, planner: { plan({ scenarios, correction }) {
+    if (!correction) return { status: "planned", checks: [], transitions: [broken] };
+    assert.deepEqual(scenarios.map(item => item.id), ["S2"]);
+    assert.deepEqual(correction.targets, { transitions: [{ scenario: "S2", entries: [broken] }] });
+    assert.match(correction.diagnostics[0].message, /a transition must write data through the base package/);
+    return corrected("transitions", savedTransition);
+  } } });
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.cases.slice(0, 2).map(item => item.steps), [empty.steps, saved.steps]);
+  assert.deepEqual(frozen.cases[2].baseSteps, savedTransition.baseSteps);
+  assert.deepEqual(frozen.cases[2].candidateSteps, savedTransition.candidateSteps);
 });
 
 test("a covered scenario can supply the required transition without replanning ordinary checks", async t => {
@@ -535,6 +722,7 @@ test("a covered scenario can supply the required transition without replanning o
       assert.equal(input.transitionScenario.id, "S2");
       assert.ok(!JSON.stringify(input.base).includes('"action"'));
       if (input.correction) {
+        assert.equal(input.correction.mode, "replacement");
         assert.equal(input.correction.diagnostics[0].code, "outside-planning-scope");
         assert.equal(input.correction.diagnostics[0].scenarioId, "S1");
       }
@@ -551,7 +739,8 @@ test("a covered scenario can supply the required transition without replanning o
   ]) {
     const invalid = await fixture(t);
     const rejected = await deriveVerification({ buildDir: invalid.root, base: legacy,
-      planner: { plan: () => ({ status: "planned", checks: [], transitions }) } });
+      planner: { plan: ({ correction }) => correction?.mode === "scoped" ? { status: "corrected" }
+        : ({ status: "planned", checks: [], transitions }) } });
     assert.equal(rejected.status, "failed");
     assert.match(rejected.message, message);
     await assert.rejects(access(join(invalid.root, "checks.json")), { code: "ENOENT" });
