@@ -82,6 +82,12 @@ In December 4 Hermes swatch session, a build passed and was deployed to Ink Swat
 
 A disposable replay deployed copies of the archived base and visual revision. It seeded four fixture records on the base and read the same four after deploying the revision. Chromium showed Aurora Black and Diamant Grey first, followed by separate blue and red Iroshizuku Tsuki-yo rows. The duplicate names rendered in `rgb(30, 58, 138)` and `rgb(158, 43, 37)` respectively. A browser-local CSS override changed the computed blue while the HTML declaration still said `#1e3a8a`. The skill now calls for reporting the build result, the outcomes observed on the deployed revision, and any visual checks blocked by unavailable browser tooling. The replay exercised the observations independently of a model run.
 
+### Supply the read and update arguments
+
+In the same session, Hermes omitted `arguments` from the empty-list read and `expectedBase` from its first attempt to deploy the update. The gateway rejected both calls and accepted the corrected requests. The skill now shows both argument objects and uses the base revision from the build submission as the deployment precondition.
+
+A separate loopback replay used copies of the archived swatch packages. Omitting either field reproduced the rejection. The skill's read example returned an empty list. The update example, with the archived revision IDs, deployed successfully and preserved a row saved under the base. A subsequent update call with the stale base returned a conflict and the updated app continued to serve the row.
+
 ## Clean-workspace service verification
 
 The verification copied 240 tracked and newly added source files into a temporary workspace with an empty service state directory. The copy excluded Git metadata, previous builds, app data, dependency directories, and prepared binaries. Both `npm ci` commands used the offline cache. Reference preparation verified the pinned PocketBase 0.40.6 and HTMX 4.0.2 assets, and Playwright used the cached Chromium headless shell. The run used macOS ARM64, Node.js 24.15.0, OpenSpec CLI 1.17.0, and the native macOS SQLite CLI.

@@ -19,6 +19,12 @@ Start with what the user wants to accomplish now and what they expect to do late
 
 For an existing app, use `describe_app` to get the current operation and argument schema. Call `query_app` for reads and `change_app_data` for writes. Read a successful call's app output from `result`. Assign each intended write a fresh `requestId`. If its response is lost, retry with the same app, operation, arguments, and ID. If the app is unavailable, report its diagnostic and keep its identity for a later retry.
 
+Include the `arguments` object even when a read takes no inputs. For example, if `describe_app` lists a no-input `listSwatches` read for `ink-swatch-log`, pass this object to `query_app`.
+
+```json
+{"appId": "ink-swatch-log", "operation": "listSwatches", "arguments": {}}
+```
+
 ## Show or open an existing app
 
 For “show me the app” or “give me the URL,” find the app if needed and call `describe_app` for its current availability and surfaces. For a ready app, share a browser link only when the current description or just-completed successful deployment explicitly returns `browserURL`. Use that exact URL. Refresh it through `describe_app` on a later request because the loopback URL can change after restart.
@@ -64,9 +70,19 @@ Rehearse the original request against the draft. Can the intended user complete 
 
 ## Submit and deploy
 
-1. Call `submit_build` with the complete `spec` and a `requestId`. For an update, also send the live revision as `baseRevisionId`. If the submission reply is lost, reuse the same ID and inputs.
+1. Call `submit_build` with the complete `spec` and a `requestId`. For an update, also send the live revision as `baseRevisionId` and keep that value for deployment. If the submission reply is lost, reuse the same ID and inputs.
 2. Keep the returned `buildId` and inspect progress with `get_build`. Use `view: "summary"` when the tool schema offers it. An older gateway accepts just the `buildId` for polling. If it is still pending when the turn ends, report the ID so you can resume inspection.
-3. After a build passes, send its `revisionId` to `deploy_app` unless the user asked for a build only. For a new app, choose a stable `appId` and a display `name`. For an update, reuse the original `appId` and send the revision you built from as `expectedBase`. If deployment reports a conflict, inspect the current app before preparing the next update.
+3. After a build passes, send its `revisionId` to `deploy_app` unless the user asked for a build only. For a new app, choose a stable `appId` and a display `name`. For an update, send the original `appId`, the passing build's `revisionId`, and the exact `baseRevisionId` from the submission as `expectedBase`. If deployment reports a conflict, inspect the current app before preparing a new build based on its live revision.
+
+An update uses these `deploy_app` arguments. Substitute the app's ID and the revision IDs from the build.
+
+```json
+{
+  "appId": "ink-swatch-log",
+  "revisionId": "rev-00000000-0000-4000-8000-000000000002",
+  "expectedBase": "rev-00000000-0000-4000-8000-000000000001"
+}
+```
 
 ### Verify the deployed result
 
