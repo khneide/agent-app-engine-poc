@@ -506,6 +506,75 @@ test("invalid and ambiguous specs receive actionable outcomes before builder wor
   assert.equal(started, 1);
 });
 
+test("the MCP service asks about contradictory group ordering before planning a package", async t => {
+  const { stateDir } = await fixture(t);
+  const spec = await readFile(new URL("../acceptance/ink-swatch-log/sort-contract.md", import.meta.url), "utf8");
+  const corrected = spec.replace("`Pilot Fuyu-gaki` appears above `Iroshizuku Tsuki-yo`",
+    "`Iroshizuku Tsuki-yo` appears above `Pilot Fuyu-gaki`");
+  const examples = [
+    ["Aurora Black", "Diamant Grey", "Iroshizuku Tsuki-yo"],
+    ["Aurora Black", "Iroshizuku Tsuki-yo", "Diamant Brown", "Diamant Grey"],
+    ["Iroshizuku Tsuki-yo", "Pilot Fuyu-gaki"],
+  ];
+  let plans = 0;
+  let builders = 0;
+  const service = await startAppService({
+    stateDir, port: 0,
+    verificationPlanner: { plan(input) {
+      plans += 1;
+      assert.equal(input.spec, corrected);
+      const checks = examples.map((names, index) => ({
+        scenario: `S${index + 1}`,
+        steps: [{ action: "open", path: "/" }, { action: "assert-table", comparison: "equals",
+          rows: names.map(name => [name]) }],
+      }));
+      checks.push({ scenario: "S4", steps: [
+        { action: "call", operation: "listSwatches", effect: "read", arguments: {} },
+        { action: "assert-result", path: ["items"], comparison: "equals", expected: [] },
+      ] });
+      return { status: "planned", checks };
+    } },
+    builder: {
+      identity: { provider: "scripted", model: "plan-only" },
+      async plan({ workspace }) {
+        builders += 1;
+        assert.equal(workspace.inputs.spec, corrected);
+        const dir = join(workspace.sourceDir, "..", "..");
+        const { checks } = JSON.parse(await readFile(join(dir, "build.json"), "utf8"));
+        assert.deepEqual((await readFrozenChecks(dir, checks)).cases.map(item => item.scenario.id), ["S1", "S2", "S3", "S4"]);
+        return { question: "What should the app be called?" };
+      },
+    },
+  });
+  t.after(() => service.close());
+  const client = await connect(t, service.url);
+  const { buildId, status } = await call(client, "submit_build", { spec });
+  assert.equal(status, "accepted");
+  const result = await untilBuild(client, buildId, complete, { view: "summary", includeSpec: true });
+  const { question } = result;
+  assert.deepEqual(result, {
+    buildId, spec, status: "needs-clarification", stage: "verification-planning",
+    scenario: "Ties within a family sort by ink name", question,
+  });
+  assert.match(question, /ascending alphabetical order by ink name within each family/);
+  assert.match(question, /"Pilot Fuyu-gaki" before "Iroshizuku Tsuki-yo"/);
+  assert.match(question, /Should "Iroshizuku Tsuki-yo" come first/);
+  assert.equal(plans, 0);
+  assert.equal(builders, 0);
+  const original = buildDirectory(stateDir, buildId);
+  assert.equal(await readFile(join(original, "spec.md"), "utf8"), spec);
+  assert.deepEqual((await readdir(original)).sort(), ["build.json", "service-submission.json", "spec.md"]);
+
+  const resubmitted = await call(client, "submit_build", { spec: corrected });
+  assert.notEqual(resubmitted.buildId, buildId);
+  const planned = await untilBuild(client, resubmitted.buildId, complete, { includeSpec: true });
+  assert.equal(planned.stage, "planning");
+  assert.equal(planned.spec, corrected);
+  assert.equal(planned.checks.coverage.length, 4);
+  assert.equal(plans, 1);
+  assert.equal(builders, 1);
+});
+
 test("a restarted CLI service records interruption without changing a CLI build or a live service build", async t => {
   const { root, stateDir } = await fixture(t);
   const specPath = join(root, "spec.md");

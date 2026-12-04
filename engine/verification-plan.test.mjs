@@ -118,6 +118,37 @@ test("the verifier receives the exact accepted spec and freezes checks before pr
   await assert.rejects(readFrozenChecks(buildDir, checkIdentity), /differ from their recorded digest/);
 });
 
+test("a legacy revision with retained checks still needs clarification for an unchanged contradiction", async t => {
+  const submitted = await readFile(new URL("../acceptance/ink-swatch-log/sort-contract.md", import.meta.url), "utf8");
+  const retainedTie = { scenario: "S3", steps: [
+    { action: "open", path: "/" },
+    { action: "assert-table", comparison: "equals", rows: [["Pilot Fuyu-gaki"], ["Iroshizuku Tsuki-yo"]] },
+  ] };
+  const base = await legacyRevision(t, submitted, [retainedTie]);
+  const update = submitted.replace("Browse saved ink swatches", "Browse a personal collection of ink swatches");
+  assert.deepEqual(extractScenarios(update), extractScenarios(submitted));
+  const { root } = await fixture(t, update);
+  const result = await deriveVerification({
+    buildDir: root, base, planner: { plan() { assert.fail("The planner started despite the contradiction."); } },
+  });
+  assert.equal(result.status, "needs-clarification");
+  assert.equal(result.scenario, "Ties within a family sort by ink name");
+  assert.deepEqual(await readdir(root), ["spec.md"]);
+});
+
+test("the contract is checked before builder generation with a scripted acceptance runner", async t => {
+  const submitted = await readFile(new URL("../acceptance/ink-swatch-log/sort-contract.md", import.meta.url), "utf8");
+  const { root, stateDir, specPath } = await fixture(t, submitted);
+  const result = await generatePackage({
+    stateDir, specPath, runnerPath: join(root, "unused-check"),
+    builder: { plan() { assert.fail("The builder started despite the contradiction."); } },
+  });
+  assert.equal(result.status, "needs-clarification", result.message);
+  assert.equal(result.stage, "verification-planning");
+  assert.equal(result.scenario, "Ties within a family sort by ink name");
+  assert.deepEqual((await readdir(buildDirectory(stateDir, result.buildId))).sort(), ["build.json", "spec.md"]);
+});
+
 test("valid terminal outcomes stop immediately and invalid drafts exhaust the correction budget before builder work", async t => {
   for (const outcome of [
     { status: "needs-clarification", scenario: "S2", question: "Which amount should be shown after recounting?" },

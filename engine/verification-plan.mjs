@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { browserOutcomes, hexColor } from "./verification-browser-outcomes.mjs";
+import { sortClarification } from "./verification-sort-contract.mjs";
 
 const text = z.string().min(1).max(4000);
 const id = z.string().regex(/^[SB][1-9]\d*$/);
@@ -687,10 +688,17 @@ async function retainPlanningEvidence(buildDir, file, evidence) {
   await writeFile(join(directory, file), `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600, flag: "wx" });
 }
 
-export async function deriveVerification({ buildDir, planner, base }) {
+export async function readVerificationSpec(buildDir) {
   const specBytes = await readFile(join(buildDir, "spec.md"));
   const spec = specBytes.toString("utf8");
   const current = extractSpec(spec);
+  return { specBytes, spec, current, clarification: sortClarification(current.scenarios) };
+}
+
+export async function deriveVerification({ buildDir, planner, base, acceptedSpec }) {
+  const { specBytes, spec, current, clarification } = acceptedSpec ?? await readVerificationSpec(buildDir);
+  if (clarification) return clarification;
+
   const retained = base?.checks && await readFrozenChecks(base.buildDir, base.checks);
   if (retained && retained.specDigest !== digest(base.spec)) {
     throw new Error("The retained base spec differs from the specification exercised by its frozen checks.");

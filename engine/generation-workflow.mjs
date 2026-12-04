@@ -9,7 +9,7 @@ import { createBuilderWorkspace } from "./builder-workspace.mjs";
 import { createAttemptVerifier } from "./generation-attempt.mjs";
 import { builderPlanSchema, createMastraBuilder, revisionBuilderPlanSchema } from "./mastra-builder.mjs";
 import { createMastraVerificationPlanner } from "./mastra-verifier.mjs";
-import { deriveVerification } from "./verification-plan.mjs";
+import { deriveVerification, readVerificationSpec } from "./verification-plan.mjs";
 
 const phaseSchema = z.object({ phase: z.enum(["ready", "repair", "done"]) });
 const ready = { phase: "ready" };
@@ -69,11 +69,16 @@ export async function runGeneration({
         base = await resolveRevisionBase(stateDir, baseRevisionId);
         await save({ basePackageDigest: base.packageDigest, baseSourceDigest: base.sourceDigest });
       }
+      const acceptedSpec = await readVerificationSpec(buildDir);
+      if (acceptedSpec.clarification) {
+        await save({ stage: "verification-planning", ...acceptedSpec.clarification });
+        return done;
+      }
       if (runnerPath === undefined) {
         await save({ stage: "verification-planning" });
         const planner = verificationPlanner ?? createMastraVerificationPlanner();
         if (planner.identity) await save({ verificationPlanner: planner.identity });
-        const result = await deriveVerification({ buildDir, planner, base });
+        const result = await deriveVerification({ buildDir, planner, base, acceptedSpec });
         if (result.status !== "planned") {
           await save(result);
           return done;

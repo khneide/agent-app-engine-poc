@@ -16,6 +16,28 @@ The service SHALL validate the submitted app specification in strict OpenSpec mo
 - **AND** the service rejects the submission before accessing the candidate or recording a build
 - **AND** no model work is queued
 
+### Requirement: Ask about contradictory name ordering before generation
+Before generation, the service SHALL compare recognized alphabetical name sorting rules against concrete examples in the accepted spec, including scenarios with retained checks. It SHALL respect explicit direction and case rules and apply tie-breakers only within an identified group. A contradiction SHALL return `needs-clarification` with the scenario and a question identifying both orders.
+
+#### Scenario: A group tie-break and its example disagree
+- **GIVEN** an accepted requirement says records in the same group sort alphabetically by name
+- **AND** a scenario expects one named record above an alphabetically earlier record in the same group
+- **WHEN** the service begins verification planning
+- **THEN** it asks which order to use and identifies the affected scenario and both expected positions
+- **AND** the submitted spec remains available under the build ID
+- **AND** no checks or builder workspace are created and no model is called
+
+#### Scenario: An unchanged contradiction already has a frozen check
+- **GIVEN** a published revision accepted before the contract check has a frozen check for a contradictory name order
+- **WHEN** the caller submits a revision that preserves the contradictory requirement and scenario
+- **THEN** the service asks about the contradiction before it can inherit the frozen check
+
+#### Scenario: A corrected example preserves the separate group order
+- **GIVEN** a corrected submission orders the named records alphabetically within their group
+- **AND** a separate example orders records of different groups according to the specified group order
+- **WHEN** the service begins verification planning
+- **THEN** the examples are eligible for independent planning and the builder starts after the service freezes the validated checks
+
 ### Requirement: Preserve existing requirements in an additive revision
 The service SHALL compose an additive revision from the named published base's accepted spec. It SHALL preserve existing requirement and scenario blocks byte for byte, append new and distinctly named requirement blocks within Requirements, and replace the Purpose prose if requested. It SHALL validate and retain the complete assembled spec through the normal submission path.
 
