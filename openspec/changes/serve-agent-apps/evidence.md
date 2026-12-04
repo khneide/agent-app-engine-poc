@@ -76,6 +76,12 @@ Replaying the retained package and frozen checks with the current interpreter re
 
 A disposable Hermes profile loaded the revised skill explicitly and inspected a copy of the failed build with the current source and count fields. It requested the summary first and fetched the full record for attempt history. Its report described both failed list assertions and left the storage cause open. The turn made read-only calls.
 
+### Verify the deployed result before reporting it
+
+In December 4 Hermes swatch session, a build passed and was deployed to Ink Swatch Log. Hermes called it fully verified after an HTTP 200, an inline color declaration, and a successful `listSwatches` read of the original blue swatch. After the user asked to add a red swatch with the same name, Hermes read both records and inspected the returned HTML for both rows and inline colors. The transcript contains no browser observation of the computed colors. Earlier, a live empty-list query was rejected before invocation. Hermes corrected the call and got `{"status":"ok","result":{"items":[]}}` before reporting the empty deployment.
+
+A disposable replay deployed copies of the archived base and visual revision. It seeded four fixture records on the base and read the same four after deploying the revision. Chromium showed Aurora Black and Diamant Grey first, followed by separate blue and red Iroshizuku Tsuki-yo rows. The duplicate names rendered in `rgb(30, 58, 138)` and `rgb(158, 43, 37)` respectively. A browser-local CSS override changed the computed blue while the HTML declaration still said `#1e3a8a`. The skill now calls for reporting the build result, the outcomes observed on the deployed revision, and any visual checks blocked by unavailable browser tooling. The replay exercised the observations independently of a model run.
+
 ## Clean-workspace service verification
 
 The verification copied 240 tracked and newly added source files into a temporary workspace with an empty service state directory. The copy excluded Git metadata, previous builds, app data, dependency directories, and prepared binaries. Both `npm ci` commands used the offline cache. Reference preparation verified the pinned PocketBase 0.40.6 and HTMX 4.0.2 assets, and Playwright used the cached Chromium headless shell. The run used macOS ARM64, Node.js 24.15.0, OpenSpec CLI 1.17.0, and the native macOS SQLite CLI.

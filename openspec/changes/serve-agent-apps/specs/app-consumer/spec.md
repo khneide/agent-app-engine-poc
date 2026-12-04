@@ -81,6 +81,32 @@ The skill SHALL guide the agent to write a complete, strict OpenSpec with observ
 - **WHEN** the agent reviews the draft for strict OpenSpec submission
 - **THEN** it shortens the body by moving examples into scenarios or splitting distinct behaviors into requirements
 
+### Requirement: Report evidence from the deployed revision
+The skill SHALL guide the agent to report build status and the outcomes it observes on the deployed revision. It SHALL check requested visual behavior in a browser when possible and disclose gaps. It SHALL use successful live reads to check known records from the base when feasible and keep verification read-only unless the user requests a live write.
+
+#### Scenario: A visual revision renders records saved under the base
+- **GIVEN** a passing swatch revision is deployed over an app with saved records and the agent has browser tooling
+- **WHEN** the agent verifies the requested family-colored list
+- **THEN** it checks visible row pairings, the requested order, and computed text colors at the deployed URL
+- **AND** a successful live read confirms which base-created records are still available
+- **AND** it reports the build result and the live observations without writing sample records
+
+#### Scenario: The page source is available when browser tooling is unavailable
+- **GIVEN** a build passed, its deployed page returns HTML with inline styles, and the agent cannot inspect the rendered page
+- **WHEN** the agent reports the result
+- **THEN** it reports the successful fetch and identifies the visible outcomes it could not verify
+
+#### Scenario: A live read is rejected before invocation
+- **GIVEN** the tool rejects the agent's attempt to read a newly deployed log before calling the app
+- **WHEN** the agent checks whether the live log is empty
+- **THEN** it corrects the call and reports the actual result if a retry succeeds
+- **AND** if the call remains blocked, it reports that the live result is unverified
+
+#### Scenario: The user requests a build only
+- **GIVEN** the user requested a revision and asked to leave it undeployed
+- **WHEN** the build passes
+- **THEN** the agent reports the passing build and its revision without deploying it or claiming live observations
+
 ### Requirement: Report build failures from observed evidence
 The skill SHALL guide the agent to report the failed stage and observations from build inspection. Causal claims SHALL be supported by the diagnostic evidence. Planner, provider, and candidate failures SHALL preserve a valid, clear spec.
 

@@ -68,6 +68,14 @@ Rehearse the original request against the draft. Can the intended user complete 
 2. Keep the returned `buildId` and inspect progress with `get_build`. Use `view: "summary"` when the tool schema offers it. An older gateway accepts just the `buildId` for polling. If it is still pending when the turn ends, report the ID so you can resume inspection.
 3. After a build passes, send its `revisionId` to `deploy_app` unless the user asked for a build only. For a new app, choose a stable `appId` and a display `name`. For an update, reuse the original `appId` and send the revision you built from as `expectedBase`. If deployment reports a conflict, inspect the current app before preparing the next update.
 
+### Verify the deployed result
+
+After deployment succeeds, check the requested outcome on the live revision. For a browser change, open its reported `browserURL` with available browser tooling. For example, check which values share a visible row, the row order when specified, and the computed text color in each row when color is requested. A successful HTTP fetch shows the page responds, and HTML shows its declared styles. If you cannot inspect the rendered page, say which visual outcomes remain unchecked.
+
+When feasible, use a successful live read to confirm known records saved under the base revision. Retry a rejected read with corrected inputs when possible, and report the diagnostic if the read remains blocked. Only write live records the user asked you to save.
+
+Report the build ID and status, and the revision ID once available. Attribute build checks to the tested package and live observations to the deployed revision. For a build-only request, give the build result and leave the revision undeployed.
+
 ### Inspect a failed or blocked build
 
 Start with the `get_build` summary when supported. Request `view: "full"` if the summary omits details you need from the question, check results, or attempts. Report the build ID and failed stage, then the diagnostic. For a failed check, give the expected and observed behavior, including the source operation and returned item count when available. State a cause only when the evidence supports it. For example, a short list shows how many items the read returned. Claims about writes or stored records need their own evidence.
