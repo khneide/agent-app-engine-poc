@@ -7,6 +7,7 @@ import { revisePackage } from "../../engine/generate.mjs";
 import { digestPackage } from "../../engine/package.mjs";
 import { localPort, withDeployment } from "./engine-fixture.mjs";
 import { addWorkoutBreakdown, generationFixture, writeWorkoutSource } from "./generation-fixture.mjs";
+import { addGatewayFixture, workoutMcpPath } from "./service-operation-fixture.mjs";
 import { expectHistory, expectMcpTotal, inBrowser, logSets, viewWeek, week } from "./workouts.mjs";
 
 const persistenceScenario = "An acknowledged set remains after restart";
@@ -141,6 +142,10 @@ test("derived checks reject a lost acknowledged write and repeat unchanged after
   assert.deepEqual(failure.steps.at(-1), {
     phase: "candidate", action: "assert-result", target: ["workingSets"],
     expected: 1, observed: 0, comparison: "equals", status: "failed",
+    source: {
+      operation: "weeklyTotals", callStep: failure.steps.length - 1,
+      container: { path: [], preview: "{ workingSets: 0 }" },
+    },
   });
   assert.deepEqual(failure.steps.filter(step => step.action === "assert-table").at(-1).observed, [warmup]);
 
@@ -157,6 +162,115 @@ test("derived checks reject a lost acknowledged write and repeat unchanged after
   assert.equal(result.packageDigest, repaired.packageDigest);
   assert.notEqual(first.packageDigest, repaired.packageDigest);
   assert.equal((await resolveRevision(stateDir, result.revisionId)).packageDir, join(buildDir, repaired.package));
+});
+
+test("derived repair describes a truncated read after two independently verified writes", {
+  skip: process.platform !== "darwin" && "generated execution requires the macOS sandbox",
+}, async t => {
+  const { root, stateDir, generate } = await generationFixture(t);
+  const specPath = join(root, "listing.md");
+  const laterExercise = "squat " + "tempo ".repeat(25) + "marker";
+  await writeFile(specPath, `# Workout Exercise Listing Specification
+
+## Purpose
+
+Review the exercises recorded during a week without missing any logged working sets.
+
+## Requirements
+
+### Requirement: List all logged working exercises
+The app SHALL save working sets through recordWorkoutSet, count them through weeklyTotals, and list the working exercises in alphabetical order through weeklyExercises.
+
+#### Scenario: Return an exercise for each of two working sets
+- **WHEN** a user records five bench press repetitions on 2026-12-01 and eight repetitions for the exercise named "${laterExercise}" on 2026-12-02
+- **THEN** weeklyTotals returns two working sets and weeklyExercises lists both exercises
+
+#### Scenario: Order working exercises by name
+- **WHEN** a user records the same two working sets on those dates
+- **THEN** weeklyExercises lists bench press first
+`);
+  const writes = [["2026-12-01", "bench press", 5], ["2026-12-02", laterExercise, 8]].map(
+    ([date, exercise, repetitions]) => ({
+      action: "call", operation: "recordWorkoutSet", endpoint: workoutMcpPath, effect: "write",
+      arguments: { date, exercise, repetitions },
+    }));
+  const list = { ...readTotal, operation: "weeklyExercises", endpoint: workoutMcpPath };
+  const count = [
+    { ...readTotal, endpoint: workoutMcpPath },
+    { action: "assert-result", path: ["workingSets"], comparison: "equals", expected: 2 },
+  ];
+  const checkItem = (index, expected) => ({ action: "assert-result", path: ["exercises", index], comparison: "equals", expected });
+  const checks = [
+    { scenario: "S1", steps: [...writes, { ...list, saveAs: "list" }, ...count, { ...checkItem(1, laterExercise), result: "list" }] },
+    { scenario: "S2", steps: [...writes, ...count, list, checkItem(0, "bench press")] },
+  ];
+
+  let repairInput;
+  const hook = "pb_hooks/mcp.js";
+  const report = "workouts.weeklyReport(event.app, week";
+  const limited = `${report}, 1).entries`;
+  const full = `${report}).entries`;
+  const result = await generate({
+    specPath, runnerPath: undefined, maxRepairs: 1,
+    verificationPlanner: { plan: () => ({ status: "planned", checks }) },
+    builder: {
+      ...baseBuilder,
+      async implement({ workspace }) {
+        await writeWorkoutSource(workspace);
+        await addGatewayFixture(workspace, { revised: true });
+        await workspace.writeSource("pb_hooks/app-surfaces.json", JSON.stringify({ mcp: { path: workoutMcpPath } }));
+        const queries = "pb_hooks/workouts.js";
+        await workspace.replaceSource(queries, "function weeklyReport(app, monday) {", "function weeklyReport(app, monday, limit = 0) {");
+        await workspace.replaceSource(queries, '"-date,id", 0, 0, {', '"-date,id", limit, 0, {');
+        await workspace.replaceSource(hook, full, limited);
+      },
+      async repair({ workspace, failure }) {
+        repairInput = failure;
+        await workspace.replaceSource(hook, limited, full);
+      },
+    },
+  });
+  assert.equal(result.status, "passed", result.message ?? result.verification?.stderr ?? JSON.stringify(result.diagnostics));
+  assert.equal(result.attempts.length, 2);
+  const [failed, repaired] = result.attempts;
+  assert.equal(failed.status, "failed");
+  assert.deepEqual(repairInput.verification, failed.verification);
+  assert.match(repairInput.verification.stderr, /MCP operation "weeklyExercises" supplied the result\. The returned array had length 1\./);
+  const [missing, wrongFirst] = repairInput.verification.scenarios;
+  for (const outcome of [missing, wrongFirst]) {
+    assert.deepEqual(outcome.steps.slice(0, 2).map(step => [step.target, step.replayVerified]),
+      [["recordWorkoutSet", true], ["recordWorkoutSet", true]]);
+    const total = outcome.steps.find(step => step.target?.[0] === "workingSets");
+    assert.equal(total.observed, 2);
+    assert.equal(total.status, "passed");
+    const assertion = outcome.steps.at(-1);
+    assert.equal(assertion.status, "failed");
+    assert.equal(assertion.comparison, "equals");
+    const { operation, callStep, container } = assertion.source;
+    assert.equal(operation, "weeklyExercises");
+    assert.equal(outcome.steps[callStep - 1].target, operation);
+    assert.deepEqual(container.path, ["exercises"]);
+    assert.equal(container.arrayLength, 1);
+    assert.match(container.preview, /^\[ 'squat /);
+    assert.doesNotMatch(container.preview, /marker/);
+    assert.ok(container.preview.length <= 240);
+  }
+  assert.deepEqual(missing.steps.at(-1).target, ["exercises", 1]);
+  assert.equal(missing.steps.at(-1).expected, laterExercise);
+  assert.deepEqual(missing.steps.at(-1).observed, { missing: true });
+  assert.deepEqual(wrongFirst.steps.at(-1).target, ["exercises", 0]);
+  assert.equal(wrongFirst.steps.at(-1).expected, "bench press");
+  assert.equal(wrongFirst.steps.at(-1).observed, laterExercise);
+
+  assert.equal(failed.verification.checkDigest, result.checks.digest);
+  assert.equal(repaired.verification.checkDigest, result.checks.digest);
+  const retainedPlan = JSON.parse(await readFile(join(buildDirectory(stateDir, result.buildId), result.checks.path), "utf8"));
+  assert.equal(retainedPlan.version, 1);
+  assert.deepEqual(retainedPlan.cases.map(({ steps }) => steps), checks.map(({ steps }) => steps));
+  const passingAssertions = repaired.verification.scenarios.map(scenario => scenario.steps.at(-1));
+  assert.deepEqual(passingAssertions.map(({ status, observed, source }) => [status, observed, source]), [
+    ["passed", laterExercise, undefined], ["passed", "bench press", undefined],
+  ]);
 });
 
 async function countOnlyNewSets(workspace) {

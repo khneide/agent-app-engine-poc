@@ -35,6 +35,13 @@ The service SHALL check the candidate package against the build's acceptance che
 - **THEN** the caller receives the failing check and its diagnostic
 - **AND** the failed candidate is ineligible for deployment
 
+#### Scenario: A derived MCP result assertion fails on a truncated list
+- **GIVEN** a frozen check exercises two successful writes and a read that should return both records
+- **WHEN** the read returns one record and an assertion fails for a missing or incorrectly ordered item
+- **THEN** verification preserves the assertion's expected and observed values and identifies the MCP call that supplied the result
+- **AND** the diagnostic includes the returned array's length and a bounded preview for the repair
+- **AND** the repaired candidate runs the same frozen check using fresh disposable data
+
 ### Requirement: Correct rejected acceptance plans before generation
 When deriving acceptance checks, the service SHALL allow one corrective retry of a draft rejected by the engine's plan validation within the original build and planning deadline. It SHALL retain rejected drafts and diagnostics as private build evidence. Only a validated plan SHALL be frozen and used for verification. A valid request for clarification or report of an unsupported scenario SHALL remain terminal.
 

@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { appOriginURL, appWriteReceipt, connectAppMcp } from "./app-mcp.mjs";
 import { launchPackage } from "./runtime.mjs";
 import { rgbColor } from "./verification-browser-outcomes.mjs";
 
 const timeout = 5000;
+const resultPreviewLimit = 240;
 
 function observationError(expected, observed) {
   return Object.assign(new Error(`Expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`),
@@ -45,6 +46,42 @@ function assertObservation(entry, expected, observed, comparison = "equals") {
   const matches = comparison === "equals" ? isDeepStrictEqual(observed, expected) : contains(observed, expected);
   Object.assign(entry, { expected, observed: observed ?? (observed === null ? null : { missing: true }), comparison });
   if (!matches) throw observationError(expected, entry.observed);
+}
+
+function resultContainer(value, path) {
+  let array, object;
+  for (let depth = 0; value && typeof value === "object"; depth += 1) {
+    if (Array.isArray(value)) array = { value, depth };
+    else object = { value, depth };
+    if (depth === path.length) break;
+    value = field(value, [path[depth]]);
+  }
+  const container = array ?? object;
+  if (!container) return;
+  const preview = inspect(container.value, {
+    depth: 1, maxArrayLength: 3, maxStringLength: 80, breakLength: Infinity,
+  });
+  return {
+    path: path.slice(0, container.depth),
+    ...(array && { arrayLength: array.value.length }),
+    preview: preview.length > resultPreviewLimit ? `${preview.slice(0, resultPreviewLimit - 1)}…` : preview,
+  };
+}
+
+function assertMcpResult(step, entry, source) {
+  const path = step.path ?? [];
+  try {
+    assertObservation(entry, step.expected, field(source?.value, path), step.comparison);
+  } catch (error) {
+    if (source) {
+      const { operation, callStep } = source;
+      const container = resultContainer(source.value, path);
+      entry.source = { operation, callStep, ...(container && { container }) };
+      error.message += ` MCP operation ${JSON.stringify(operation)} supplied the result.`;
+      if (container?.arrayLength !== undefined) error.message += ` The returned array had length ${container.arrayLength}.`;
+    }
+    throw error;
+  }
 }
 
 async function openBrowser(browser, baseURL) {
@@ -141,14 +178,18 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
     const { operations } = connection;
     if (entry.phase === "candidate") {
       const unsafe = [...operations.values()].find(({ definition }) => definition.effect === "write" && !definition.idempotent);
-      if (unsafe) throw observationError("all declared writes to support transactional receipts", unsafe.definition.name);
+      if (unsafe) {
+        const error = observationError("all declared writes to support transactional receipts", unsafe.definition.name);
+        error.message += " In tools/list, set annotations.idempotentHint to true for this operation when it uses the app-engine-write.js receipt helper. Verification checks the applied write and its replay.";
+        throw error;
+      }
     }
     const operation = operations.get(step.operation)?.definition;
     if (!operation) throw observationError(`declared MCP operation ${step.operation}`, [...operations.keys()]);
     if (operation.effect !== step.effect) throw observationError(`${step.effect} effect on ${step.operation}`, operation.effect);
     const args = { ...step.arguments };
     for (const { argument, result, path } of step.fromResults ?? []) {
-      const value = field(saved.get(result), path);
+      const value = field(saved.get(result)?.value, path);
       if (value === undefined) throw observationError(`saved result ${result} at ${JSON.stringify(path)}`, "missing");
       Object.defineProperty(args, argument, { value, enumerable: true, configurable: true });
     }
@@ -157,7 +198,7 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
     const expected = step.expectError ? "tool error" : "successful tool result";
     const observed = response.isError ? "tool error" : "successful tool result";
     if (expected !== observed) throw observationError(expected, { outcome: observed, content: response.content });
-    lastResult = response.structuredContent ?? response.content;
+    lastResult = { operation: step.operation, callStep: result.steps.length, value: response.structuredContent ?? response.content };
     if (entry.phase === "candidate" && requestId && !step.expectError) {
       if (appWriteReceipt(response, requestId).replayed) throw observationError("an applied write", "a replay");
       const replay = await connection.call(step.operation, args, requestId);
@@ -178,7 +219,7 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
         await callStep(step, entry);
         break;
       case "assert-result":
-        assertObservation(entry, step.expected, field(step.result ? saved.get(step.result) : lastResult, step.path), step.comparison);
+        assertMcpResult(step, entry, step.result ? saved.get(step.result) : lastResult);
         break;
       case "restart":
         deployment.assertRunning();

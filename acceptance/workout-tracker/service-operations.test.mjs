@@ -330,6 +330,9 @@ test("derived verification rejects a write without transactional replay support"
     assert.match(result.verification.stderr, declareReplay
       ? /did not return a write receipt/
       : /all declared writes to support transactional receipts/);
+    if (!declareReplay) {
+      assert.match(result.verification.stderr, /recordWorkoutSet.*tools\/list.*annotations\.idempotentHint.*app-engine-write\.js/);
+    }
     assert.equal(result.revisionId, undefined);
   }
 });

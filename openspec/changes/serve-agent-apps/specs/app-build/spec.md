@@ -39,6 +39,12 @@ For a new public build the service SHALL require only the behavioral OpenSpec. A
 - **AND** a repair receives diagnostics and repeats the frozen checks with fresh disposable data
 - **AND** the builder cannot edit the checks or publish a revision while a check fails
 
+#### Scenario: A candidate read returns a truncated result
+- **GIVEN** the verifier observes two successful writes before an MCP listing assertion fails
+- **WHEN** the listing returns one record and an expected item is missing or out of order
+- **THEN** the failure identifies the listing call, the returned array's length, and a bounded preview
+- **AND** the checker keeps the expected and observed assertion values and reuses its frozen check on repair
+
 #### Scenario: An MCP tool has no declared effect
 - **GIVEN** frozen acceptance checks exercise an MCP endpoint
 - **WHEN** the package advertises an operation without a read or write declaration
@@ -48,6 +54,7 @@ For a new public build the service SHALL require only the behavioral OpenSpec. A
 - **GIVEN** frozen acceptance checks exercise an MCP write
 - **WHEN** the tool lacks a replay declaration, fails to return its receipt, or returns a different outcome on retry
 - **THEN** verification identifies the failing operation and withholds the revision
+- **AND** a missing replay declaration diagnostic tells the builder which annotation and receipt helper the operation needs
 - **AND** a passing check observes an applied write and its exact replay on the disposable app data
 
 ### Requirement: Verify revised behavior against data created by the base
