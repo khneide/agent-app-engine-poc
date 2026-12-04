@@ -19,6 +19,18 @@ The service SHALL expose `submit_build`, `get_build`, `deploy_app`, `list_apps`,
 - **WHEN** the client submits a document that fails strict OpenSpec validation
 - **THEN** the service returns the validator diagnostics without assigning a build ID or queuing model work
 
+#### Scenario: Submit and replay an additive revision
+- **GIVEN** a published base has an accepted spec
+- **WHEN** the client submits `appendToBase` with new requirement blocks and a `baseRevisionId`
+- **THEN** the service validates the complete assembled spec and returns its build ID
+- **AND** `get_build` with `includeSpec: true` returns the assembled spec, including the unchanged prior requirement blocks
+- **AND** the same request ID and identical inputs recover that build ID
+- **AND** reusing the request ID for different additions, Purpose prose, base revision, or submission mode returns a conflict
+
+#### Scenario: An additive submission is missing a base or includes a complete spec
+- **WHEN** the client submits `appendToBase` without `baseRevisionId` or alongside `spec`
+- **THEN** the service reports which inputs to supply without assigning a build ID or queuing model work
+
 #### Scenario: Corrected input follows a clarification
 - **GIVEN** a retained build needs clarification before implementation
 - **WHEN** the caller submits corrected input as a new request

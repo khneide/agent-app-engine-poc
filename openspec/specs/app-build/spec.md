@@ -16,6 +16,20 @@ The service SHALL validate the submitted app specification in strict OpenSpec mo
 - **AND** the service rejects the submission before accessing the candidate or recording a build
 - **AND** no model work is queued
 
+### Requirement: Preserve existing requirements in an additive revision
+The service SHALL compose an additive revision from the named published base's accepted spec. It SHALL preserve existing requirement and scenario blocks byte for byte, append new and distinctly named requirement blocks within Requirements, and replace the Purpose prose if requested. It SHALL validate and retain the complete assembled spec through the normal submission path.
+
+#### Scenario: An additive revision preserves quoted scenarios and inherits their checks
+- **GIVEN** a published revision whose accepted requirement blocks contain quoted JSON and have frozen checks
+- **WHEN** the caller adds a requirement with a scenario about data from that base and supplies replacement Purpose prose
+- **THEN** the accepted spec contains the replacement Purpose, the original requirement blocks byte for byte, and the new requirement
+- **AND** independent verification reuses the existing checks and exercises the new behavior against data written under the base
+
+#### Scenario: Additive input fails validation before planning
+- **WHEN** the additive fragment introduces another section, repeats an existing requirement name, or creates a document that fails strict OpenSpec validation
+- **THEN** the service returns an actionable diagnostic and assigns no build ID
+- **AND** no model work is queued
+
 ### Requirement: Verify a candidate before publishing
 The service SHALL check the candidate package against the build's acceptance checks using disposable data. A passing result SHALL identify the tested package revision and its results. A failed build SHALL return diagnostics.
 

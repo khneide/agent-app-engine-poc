@@ -35,10 +35,15 @@ export function appServiceTool(handler) {
 }
 
 function registerBuildTools(server, builds) {
+  const markdown = z.string().refine(value => value.isWellFormed(), "Markdown must be valid Unicode.");
   server.registerTool("submit_build", {
-    description: "Start a build from a complete behavioral OpenSpec. Supply the live base revision for an update and reuse the same request ID if a response is lost. Keep the returned build ID and inspect it with get_build.",
+    description: "Start a build with either spec (complete behavioral OpenSpec) or appendToBase (new requirements only). An update uses the live baseRevisionId. Use appendToBase to keep existing requirement blocks verbatim and optionally replace Purpose. Replay identical inputs and requestId after a lost reply, then inspect the build with get_build.",
     inputSchema: z.strictObject({
-      spec: z.string().refine(value => value.isWellFormed(), "The spec must be valid Unicode.").describe("Complete OpenSpec Markdown"),
+      spec: markdown.optional().describe("Complete OpenSpec Markdown for a new app or any revision. Omit when using appendToBase."),
+      appendToBase: z.strictObject({
+        requirements: markdown.describe("Complete new ### Requirement: blocks with #### Scenario: examples. Start with the first requirement heading."),
+        purpose: markdown.optional().describe("Replacement prose for the base spec's Purpose section. Omit to keep its current purpose."),
+      }).optional().describe("Append new requirements to the accepted spec of baseRevisionId. Omit spec when using this option."),
       baseRevisionId: z.string().min(1).optional().describe("Live revision to start from when revising an app"),
       requestId: z.string().min(1).optional().describe("Stable idempotency key for exactly this submission"),
     }),

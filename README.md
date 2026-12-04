@@ -273,7 +273,11 @@ node --env-file=.env.milestone3.local engine/cli.mjs serve --state-dir "$service
 
 The service prints `{"status":"ready","url":"http://127.0.0.1:8787/mcp"}` and waits for Streamable HTTP MCP requests on loopback. Connect a client using the URL it prints. On a fresh state directory, `list_apps` returns `{"apps":[]}`.
 
-Call `submit_build` with `spec` as a complete OpenSpec document. A valid submission returns `status: "accepted"` and a `buildId` while generation runs. Invalid input returns diagnostics. A valid `baseRevisionId` starts a revision. Reuse `requestId` when retrying identical input and choose a new one after correcting the spec. Stop the service with Ctrl-C or SIGTERM. It finishes accepted builds before exiting.
+Call `submit_build` with `spec` as a complete OpenSpec document. A valid submission returns `status: "accepted"` and a `buildId` while generation runs. Invalid input returns diagnostics. Supply the live `baseRevisionId` for a revision.
+
+To extend a published spec and preserve its existing requirements, use `appendToBase` with `baseRevisionId` and omit `spec`. Pass new, distinctly named `### Requirement:` blocks with scenarios as `appendToBase.requirements`. Optionally pass replacement Purpose prose as `appendToBase.purpose`. The service preserves the existing requirement and scenario blocks byte for byte and strictly validates the complete document. Submit a complete `spec` when you need to edit existing requirements.
+
+Reuse `requestId` when retrying identical submission inputs and choose a new one after correcting them. Stop the service with Ctrl-C or SIGTERM. It finishes accepted builds before exiting.
 
 Poll `get_build` with the `buildId` and `view: "summary"` to see the status, stage, and attempt count when available. A passing build gives the tested `revisionId` and verification counts when available. A clarification gives the question. A failed build identifies the failed stage and includes up to three planning diagnostics or failed checks with bounded excerpts. A failed check shows its scenario and failing action, including expected and observed values where available. For a failed MCP result assertion it also shows the source operation, array length, and result preview if the verifier recorded them. Use `diagnosticCount` and `verification.failedScenarioCount` to see how many issues were recorded.
 
@@ -291,7 +295,7 @@ After a build passes, call `deploy_app` with the passing `revisionId`, a new `ap
 
 If a write reply is lost, retry with the same app, operation, arguments, and request ID. The app stores its receipt with the change and returns the original result, including after a service restart. A different valid write using the same request ID returns `status: "conflict"` with `code: "request-id-conflict"`. Writes through the gateway require the app operation to declare replay support.
 
-Run `node --test engine/service.test.mjs` to exercise the loopback MCP entry point with deterministic planner and builder responses. The tests check a passing generation and update, correction of an incomplete revision plan, replay and conflict, clarification and resubmission, recovery after interruption, and summary and full inspection of retained evidence.
+Run `node --test engine/service.test.mjs` to exercise the loopback MCP entry point with deterministic planner and builder responses. The tests check passing generation and updates, preservation of accepted requirements and checks in an additive update, correction of an incomplete revision plan, replay and conflict, clarification and resubmission, recovery after interruption, and summary and full inspection of retained evidence.
 
 After preparing the workout reference and installing the [acceptance dependencies](#check-a-workout-package), run the [full deterministic test suite](#generate-and-verify-a-package). Its service acceptance tests cover restart, app isolation, a stale update, restoration after a failed migration, schema validation, and durable write receipts against real PocketBase packages. For the SQLite diagnostic checks, use a native `sqlite3` with JSON support on `PATH`.
 

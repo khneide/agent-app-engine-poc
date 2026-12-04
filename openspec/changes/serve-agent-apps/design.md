@@ -14,7 +14,7 @@ Run a local service on the generation engine's supported macOS host. Give it a p
 
 | MCP tool | Inputs | Result |
 | --- | --- | --- |
-| `submit_build` | `spec` as OpenSpec Markdown, optional `baseRevisionId` for updates and `requestId` for replay | Validation issues, or a durable `buildId` and status |
+| `submit_build` | Complete OpenSpec `spec` or `appendToBase` with new requirement blocks and optional Purpose prose. Revisions use `baseRevisionId`. Use `requestId` for replay. | Validation issues, or a durable `buildId` and status |
 | `get_build` | `buildId`, optional `view` and `includeSpec` | Use `summary` for status and stage, clarification, bounded failure diagnostics, or the passing revision and check counts. Use `full` (the default) for the complete build record. For updates include the parent, interface changes, and migration summary when available. Return the exact accepted spec when requested in either view. |
 | `deploy_app` | `appId`, `revisionId`, optional display `name` at creation, `expectedBase` for replacement | App ID, live revision, readiness, and local URL for a declared browser UI, or a deployment diagnostic |
 | `list_apps` | None | Persisted app IDs, display names, live revisions, and availability |
@@ -24,7 +24,9 @@ Run a local service on the generation engine's supported macOS host. Give it a p
 
 The initial build requires only `spec`. The consumer should send a stable request ID on submission so it can retry a lost response. Persist the key, input identity, and accepted build together. A corrected submission after clarification uses a new key. A consumer can inspect a pending build on a later turn. A build interrupted by service shutdown must eventually report a result or an interruption diagnostic.
 
-The service uses the MCP SDK's stateless Streamable HTTP transport on loopback. The submission receipt holds a digest of the optional request key, a digest of the spec and base, and the accepting process ID. A request key selects the build directory. The engine renames the new build directory into place with the receipt, spec, and accepted status together, so one concurrent submission can start the workflow. Retries read that durable receipt. Graceful shutdown drains admitted builds. On startup, the service records an interruption for pending service builds whose accepting process has exited. CLI builds have no service receipt.
+An additive submission reads the stored spec of a published base and checks it against its verification digest when present. It inserts distinctly named new blocks at the end of Requirements and may replace the Purpose prose. It carries the old requirement and scenario text forward byte for byte. Strict OpenSpec validation applies to the complete assembled document before acceptance. The normal full-spec path supports edits to prior requirements.
+
+The service uses the MCP SDK's stateless Streamable HTTP transport on loopback. The submission receipt holds a digest of the optional request key, a digest of the input mode, exact submitted fields and base, and the accepting process ID. A request key selects the build directory. The engine renames the new build directory into place with the receipt, spec, and accepted status together, so one concurrent submission can start the workflow. Retries read that durable receipt before composing the spec again. Graceful shutdown drains admitted builds. On startup, the service records an interruption for pending service builds whose accepting process has exited. CLI builds have no service receipt.
 
 ## Independent verification for a new domain
 

@@ -35,9 +35,7 @@ The app SHALL expose the MCP read operation weeklyTotals with weekStarting as an
 - **THEN** the browser shows "No sets logged this week."
 - **AND** the operation returns workingSets equal to 0
 `;
-const revisedSpec = `${spec.replace("A new week has no entries", "An empty week has no entries")
-  .replace("the operation returns workingSets equal to 0", "the operation reports 0 working sets")}
-### Requirement: Report working sets per exercise
+const addedRequirements = `### Requirement: Report working sets per exercise
 The app SHALL also expose workingSetsByExercise in weeklyTotals, including existing working sets.
 
 #### Scenario: Read the new breakdown on earlier records
@@ -45,6 +43,8 @@ The app SHALL also expose workingSetsByExercise in weeklyTotals, including exist
 - **WHEN** the user calls weeklyTotals for ${weekStarting} on the updated app
 - **THEN** workingSetsByExercise is {"bench press":1}
 `;
+const revisedSpec = `${spec.replace("A new week has no entries", "An empty week has no entries")
+  .replace("the operation returns workingSets equal to 0", "the operation reports 0 working sets")}\n${addedRequirements}`;
 const readTotal = { action: "call", operation: "weeklyTotals", effect: "read", arguments: { weekStarting } };
 const freshCheck = { scenario: "S1", steps: [
   { action: "open", path: "/" },
@@ -110,7 +110,11 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   const { promise: gate, resolve: proceed } = Promise.withResolvers();
   const { promise: correctionGate, resolve: correct } = Promise.withResolvers();
   const { promise: correctionRequested, resolve: observeCorrection } = Promise.withResolvers();
-  const submitted = spec.replaceAll("\n", "\r\n");
+  const originalPurpose = "Read the number of working sets saved for a week. Use the browser to log sets.";
+  const purpose = "Read the number of working sets saved for a week and the totals by exercise.";
+  const submitted = spec.replace("the operation returns workingSets equal to 0", 'the operation returns `{"workingSets":0}`')
+    .trimEnd().replaceAll("\n", "\r\n");
+  const additiveSpec = `${submitted.replace(originalPurpose, purpose)}\r\n\r\n${addedRequirements.trimEnd()}\r\n`;
   const incomplete = { status: "planned", checks: [], transitions: [{
     scenario: "S2",
     baseSteps: [
@@ -136,9 +140,10 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
         await gate;
         return { status: "planned", checks: [freshCheck] };
       }
-      assert.equal(spec, revisedSpec);
       assert.equal(base.spec, submitted);
       assert.deepEqual(base.scenarios[0].retainedChecks, [freshCheck.steps]);
+      if (spec === additiveSpec) return incomplete;
+      assert.equal(spec, revisedSpec);
       if (!correction) return incomplete;
       observeCorrection(correction);
       await correctionGate;
@@ -248,6 +253,79 @@ test("MCP submissions survive disconnects and correct an incomplete revision pla
   assert.equal(revisionSummary.migration, revised.migration);
   assert.equal(revisionSummary.verification.scenarioCount, 3);
   assert.equal(plans, 3);
+
+  await t.test("additive MCP submissions preserve accepted blocks and inherit their checks", async () => {
+    const request = {
+      baseRevisionId: published.revisionId,
+      requestId: "append-workout-breakdown",
+      appendToBase: { requirements: addedRequirements, purpose },
+    };
+    const buildsDir = join(stateDir, "builds");
+    const existing = (await readdir(buildsDir)).sort();
+    const { tools } = await client.listTools();
+    const { inputSchema } = tools.find(tool => tool.name === "submit_build");
+    assert.deepEqual(inputSchema.properties.appendToBase.required, ["requirements"]);
+
+    const invalidInputs = [
+      [{ requestId: request.requestId }, /exactly one/],
+      [{ ...request, spec: additiveSpec }, /exactly one/],
+      [{ ...request, baseRevisionId: undefined }, /live baseRevisionId/],
+      [{ ...request, baseRevisionId: "rev-00000000-0000-4000-8000-000000000001" }, /Unknown or unpublished revision/],
+      [{ ...request, appendToBase: { requirements: "#### Scenario: Skips its requirement" } }, /must start with a ### Requirement/],
+      [{ ...request, appendToBase: { requirements: addedRequirements + "\n## Purpose\nReplace it." } }, /only new requirement/],
+      [{ ...request, appendToBase: { requirements: addedRequirements + "\n```json\n{}" } }, /closed code fences/],
+      [{ ...request, appendToBase: { requirements: addedRequirements, purpose: "New purpose\n## Requirements" } }, /Purpose prose/],
+      [{ ...request, appendToBase: { requirements: addedRequirements.replace("Report working sets per exercise", "count  WORKING sets") } }, /repeats the requirement/],
+      [{ ...request, appendToBase: { requirements: addedRequirements.split("#### Scenario:")[0] } }, /at least one scenario/],
+    ];
+    for (const [input, message] of invalidInputs) {
+      const rejected = await call(client, "submit_build", input);
+      assert.equal(rejected.status, "invalid", JSON.stringify(rejected));
+      assert.equal(rejected.buildId, undefined);
+      assert.ok(rejected.diagnostics.some(issue => message.test(issue.message)), JSON.stringify(rejected.diagnostics));
+    }
+    assert.deepEqual((await readdir(buildsDir)).sort(), existing);
+    assert.equal(plans, 3);
+
+    const [first, retry] = await Promise.all([call(client, "submit_build", request), call(client, "submit_build", request)]);
+    assert.equal(first.buildId, retry.buildId);
+    const additive = await untilBuild(client, first.buildId, complete, { includeSpec: true });
+    assert.equal(additive.status, "passed", additive.message ?? additive.verification?.stderr);
+    assert.equal(additive.baseRevisionId, published.revisionId);
+    assert.equal(additive.spec, additiveSpec);
+    assert.deepEqual(await readFile(join(buildsDir, first.buildId, "spec.md")), Buffer.from(additiveSpec));
+    assert.equal((await call(client, "get_build", { buildId: first.buildId, view: "summary", includeSpec: true })).spec, additiveSpec);
+    assert.equal((await call(client, "get_build", { buildId: accepted.buildId, includeSpec: true })).spec, submitted);
+    const frozen = await readFrozenChecks(buildDirectory(stateDir, first.buildId), additive.checks);
+    assert.deepEqual(frozen.cases.map(({ scenario }) => scenario.id), ["S1", "S2"]);
+    assert.equal(frozen.cases[0].inherited, true);
+    assert.deepEqual(frozen.cases[0].steps, freshCheck.steps);
+    assert.deepEqual(frozen.changes, []);
+
+    const replay = await call(client, "submit_build", { ...request, appendToBase: { purpose, requirements: addedRequirements } });
+    assert.deepEqual(replay, { buildId: first.buildId, status: "passed" });
+    for (const changed of [
+      { ...request, appendToBase: { ...request.appendToBase, requirements: addedRequirements.trimEnd() } },
+      { ...request, appendToBase: { requirements: addedRequirements } },
+      { ...request, baseRevisionId: revised.revisionId },
+      { baseRevisionId: published.revisionId, requestId: request.requestId, spec: additiveSpec },
+    ]) {
+      assert.equal((await call(client, "submit_build", changed)).status, "conflict");
+    }
+    const baseSpecPath = join(buildsDir, accepted.buildId, "spec.md");
+    await writeFile(baseSpecPath, submitted.replace(originalPurpose, "A changed base spec."));
+    try {
+      const rejected = await call(client, "submit_build", { ...request, requestId: "different-additive-build" });
+      assert.equal(rejected.status, "invalid");
+      assert.equal(rejected.buildId, undefined);
+      assert.match(rejected.diagnostics[0].message, /retained base spec differs/);
+      assert.deepEqual(await call(client, "submit_build", request), replay);
+      assert.deepEqual((await readdir(buildsDir)).sort(), [...existing, first.buildId].sort());
+    } finally {
+      await writeFile(baseSpecPath, submitted);
+    }
+    assert.equal(plans, 4);
+  });
 });
 
 test("MCP polling bounds failed observations while full inspection returns the stored evidence", async t => {

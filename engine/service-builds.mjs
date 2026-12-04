@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import {
-  buildDirectory, inspectBuild, listBuildIds, readServiceReceipt, recordSubmission, writeBuildRecord,
+  buildDirectory, inspectBuild, listBuildIds, readServiceReceipt, recordSubmission, resolveRevisionBase, writeBuildRecord,
 } from "./build.mjs";
 import { defaultMaxRepairs, generateAcceptedSubmission, validateRepairLimit } from "./generate.mjs";
+import { appendSpecRequirements } from "./spec-revision.mjs";
 
 function digest(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -27,6 +28,10 @@ function processExists(pid) {
 
 function pending(record) {
   return record.status === "accepted" || record.status === "generating";
+}
+
+function invalidInput(path, message) {
+  return { status: "invalid", diagnostics: [{ level: "ERROR", path, message }] };
 }
 
 const summarySampleLimit = 3;
@@ -130,12 +135,23 @@ export function createBuildService({ stateDir, maxRepairs = defaultMaxRepairs, b
     job.then(() => jobs.delete(job));
   }
 
-  async function accept({ spec, baseRevisionId, requestId }) {
+  async function accept({ spec, appendToBase, baseRevisionId, requestId }) {
+    if ((spec === undefined) === (appendToBase === undefined)) {
+      return invalidInput("spec", "Supply exactly one of spec (complete OpenSpec) or appendToBase (new requirements).");
+    }
+    if (appendToBase !== undefined && baseRevisionId === undefined) {
+      return invalidInput("baseRevisionId", "Supply the live baseRevisionId when using appendToBase.");
+    }
+
     const requestDigest = requestId === undefined ? undefined : digest(JSON.stringify(["app-engine-submit-build", requestId]));
     const buildId = requestDigest && requestBuildId(requestDigest);
+    // Preserve the receipt encoding used by existing complete-spec submissions.
+    const input = appendToBase
+      ? [baseRevisionId, "appendToBase", appendToBase.requirements, appendToBase.purpose ?? null]
+      : [baseRevisionId ?? null, spec];
     const serviceReceipt = {
       ownerPid: process.pid,
-      inputDigest: digest(JSON.stringify([baseRevisionId ?? null, spec])),
+      inputDigest: digest(JSON.stringify(input)),
       ...(requestDigest && { requestDigest }),
     };
 
@@ -144,9 +160,29 @@ export function createBuildService({ stateDir, maxRepairs = defaultMaxRepairs, b
       if (existing) return existing;
     }
 
+    let specBytes;
+    if (appendToBase) {
+      let base;
+      try {
+        base = await resolveRevisionBase(stateDir, baseRevisionId);
+      } catch (error) {
+        return invalidInput("baseRevisionId", error.message);
+      }
+      if (base.checks?.specDigest !== undefined && base.checks.specDigest !== `sha256:${digest(base.spec)}`) {
+        return invalidInput("baseRevisionId", "The retained base spec differs from the accepted spec recorded by verification. Use an intact base revision.");
+      }
+      try {
+        specBytes = appendSpecRequirements(base.spec, appendToBase);
+      } catch (error) {
+        return invalidInput("appendToBase", error.message);
+      }
+    } else {
+      specBytes = Buffer.from(spec);
+    }
+
     let submission;
     try {
-      submission = await recordSubmission({ stateDir, specBytes: Buffer.from(spec), baseRevisionId, buildId, serviceReceipt });
+      submission = await recordSubmission({ stateDir, specBytes, baseRevisionId, buildId, serviceReceipt });
     } catch (error) {
       // A concurrent request can publish the same build while this one validates.
       if (buildId && ["EEXIST", "ENOTEMPTY"].includes(error.code)) {

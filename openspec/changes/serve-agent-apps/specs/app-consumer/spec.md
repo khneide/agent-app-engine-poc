@@ -60,14 +60,19 @@ The skill SHALL guide the agent to write a complete, strict OpenSpec with observ
 #### Scenario: A change applies to data already in use
 - **GIVEN** the user requests a new behavior in an existing app and its live operations do not provide it
 - **WHEN** the agent prepares the revision
-- **THEN** it retrieves the deployed revision's accepted spec and submits a complete revised spec with that base revision ID
-- **AND** it copies unaffected requirement and scenario blocks verbatim, including their headings and steps
+- **THEN** it retrieves the deployed revision's accepted spec and uses that revision ID as the base
 - **AND** the spec includes an observable example of the changed behavior on a record created under the base
+
+#### Scenario: A new capability leaves existing requirements intact
+- **GIVEN** the requested new capability leaves every existing requirement intact
+- **WHEN** the agent submits through a gateway that advertises `appendToBase`
+- **THEN** it submits the live base revision ID and only new requirement blocks with optional Purpose prose
+- **AND** on an older gateway it sends a complete spec with the unaffected requirement and scenario blocks copied verbatim
 
 #### Scenario: A revision changes an existing expectation
 - **GIVEN** the user asks to change a behavior covered by an existing requirement or scenario
 - **WHEN** the agent prepares the revision from the accepted spec
-- **THEN** it edits the affected blocks to reflect the requested behavior and copies the unrelated blocks verbatim
+- **THEN** it submits a complete revised spec with the affected blocks edited for the requested behavior and the unrelated blocks copied verbatim
 
 #### Scenario: A browser request leaves the palette open
 - **GIVEN** the user asks for a swatch listing with each ink name in its saved family's color
