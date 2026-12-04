@@ -364,7 +364,7 @@ mkdir -p .data
 node --env-file=.env.milestone3.local acceptance/hermes/compare-skill.mjs .data/milestone5-comparison-new
 ```
 
-The command starts disposable loopback gateways and fresh profiles for both skill conditions and records exact prompts, tool events, submitted specs, and before and after records. The comparison observes build acceptance and holds model generation during the conversations. Append case names to select which ones to run. The original cases are `direct`, `suggest`, `existing`, `clear`, `ambiguous`, and `revision`. The `browser-url`, `headless-show`, and `headless-browser` cases exercise opening a live app, viewing saved records through chat, and requesting a browser page for the same app. Add `--preload-skill` to test the skill's guidance with automatic discovery taken out of the experiment.
+The command starts disposable loopback gateways and fresh profiles for both skill conditions and records exact prompts, tool events, submitted specs, and before and after records. The comparison observes build acceptance and holds model generation during the conversations. Append case names to select which ones to run. The original cases are `direct`, `suggest`, `existing`, `clear`, `ambiguous`, and `revision`. The `browser-url`, `headless-show`, and `headless-browser` cases exercise opening a live app, viewing saved records through chat, and requesting a browser page for the same app. For the additive `revision` and `headless-browser` cases, `observed.json` records whether each submission used the live base revision and which base requirement or scenario blocks lacked a verbatim match. Add `--preload-skill` to test the skill's guidance with automatic discovery taken out of the experiment.
 
 ## Validate the specifications
 

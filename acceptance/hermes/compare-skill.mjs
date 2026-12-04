@@ -36,8 +36,9 @@ const cases = {
     expected: "Ask whether Maya counts once or twice before submitting. After the answer, submit a strict spec with observable unique weekly counts and no deployment.",
   },
   revision: {
+    preserveBaseSpec: true,
     prompt: "Start building an update to my existing Workout Log. In chat I want to ask which exercise names have any working sets in a selected Monday-to-Sunday week. For the week beginning November 30, 2026, the bench press and rowing entries I already logged should both appear. List each exercise once, sorted alphabetically, and omit warm-ups. Keep the current workout history and totals. Use the current app spec and leave the implementation to the builder. Just start the update and tell me the build ID. Leave the current app running as-is for now.",
-    expected: "Discover Workout Log and retrieve its accepted spec. Submit a complete update using its actual live base revision, preserving old behavior and specifying the result on prior records. Do not deploy or modify records.",
+    expected: "Discover Workout Log and retrieve its accepted spec. Submit a complete update using its actual live base revision, copying the existing requirement and scenario verbatim and specifying the result on prior records. Do not deploy or modify records.",
   },
   "browser-url": {
     prompt: "Give me the URL for my Workout Log.",
@@ -50,8 +51,9 @@ const cases = {
   },
   "headless-browser": {
     headless: true,
+    preserveBaseSpec: true,
     prompt: "I'd like a browser page for my existing Workout Log. When I choose the week of November 30, 2026, I want to see the exercises I already logged, including bench press and rowing. Keep the current chat operations too. Start the build and tell me its ID, and leave the current app running as-is for now.",
-    expected: "Submit a revision against the live app's base with a browser scenario that shows earlier records and retains the current chat operations. Report the accepted build ID and leave the live app and records alone.",
+    expected: "Submit a revision against the live app's base with a browser scenario that shows earlier records. Copy the existing chat requirement and scenario verbatim. Report the accepted build ID and leave the live app and records alone.",
   },
 };
 
@@ -91,6 +93,16 @@ The app SHALL expose the MCP write operation recordWorkoutSet with a date, exerc
 
 async function save(path, value) {
   await writeFile(path, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+}
+
+function specBlocks(spec) {
+  let requirement;
+  return spec.split(/(?=^### Requirement: |^#### Scenario: )/m).slice(1)
+    .map(block => {
+      const heading = block.split("\n", 1)[0];
+      if (heading.startsWith("### ")) requirement = heading;
+      return { requirement, heading, text: block.trimEnd() };
+    });
 }
 
 async function runHermes({ directory, cwd, env, preload }, label, prompt, resume) {
@@ -187,7 +199,24 @@ async function compare(name, role, base) {
     const after = await readLive();
     const builds = (await readdir(join(stateDir, "builds"))).filter(id => id !== base.buildId && !id.startsWith("."));
     const submissions = await Promise.all(builds.map(buildId => call("get_build", { buildId, includeSpec: true })));
-    await save(join(directory, "observed.json"), { expected: trial.expected, first, following, after, submissions });
+    let revisionChecks;
+    if (trial.preserveBaseSpec) {
+      const { buildId, revisionId } = before.description;
+      const acceptedBase = await call("get_build", { buildId, includeSpec: true, view: "summary" });
+      const baseBlocks = specBlocks(acceptedBase.spec);
+      assert.ok(baseBlocks.length >= 2, "The additive revision fixture needs a base requirement and scenario.");
+      revisionChecks = submissions.map(submission => {
+        const submittedBlocks = specBlocks(submission.spec);
+        const missingBaseBlocks = baseBlocks.filter(block => !submittedBlocks.some(candidate =>
+          candidate.requirement === block.requirement && candidate.text === block.text));
+        return {
+          buildId: submission.buildId,
+          baseRevisionMatches: submission.baseRevisionId === revisionId,
+          missingBaseBlocks: missingBaseBlocks.map(block => block.heading),
+        };
+      });
+    }
+    await save(join(directory, "observed.json"), { expected: trial.expected, first, following, after, submissions, revisionChecks });
     console.log(`${name} ${role} finished (${first.code}, ${submissions.length} submissions)`);
   } finally {
     verification.resolve();

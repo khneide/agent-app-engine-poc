@@ -49,7 +49,7 @@ The skill SHALL guide the agent to check the app's current availability and surf
 - **AND** if the revision passes and deployment is in scope, the agent deploys it to the existing app ID
 
 ### Requirement: Specify observable behavior from the user's workflow
-The skill SHALL guide the agent to produce a complete, strict OpenSpec whose requirements and examples describe the user's intended actions on the requested surfaces. It SHALL guide the agent to resolve material ambiguity before submitting a build, using conversation context or one focused question at a time. Each promised agent action SHALL have a discoverable operation with inputs, effect, and observable result.
+The skill SHALL guide the agent to write a complete, strict OpenSpec with observable examples for the requested surfaces. It SHALL resolve material ambiguity before submission from context or one focused question at a time. Each promised chat action SHALL have a discoverable operation with inputs, effect, and observable result. A revision SHALL use the deployed revision's accepted spec and preserve unaffected requirement and scenario blocks verbatim.
 
 #### Scenario: Two possible counting rules give different answers
 - **GIVEN** the user requests an annual reading total and has left the treatment of rereads unclear
@@ -61,7 +61,13 @@ The skill SHALL guide the agent to produce a complete, strict OpenSpec whose req
 - **GIVEN** the user requests a new behavior in an existing app and its live operations do not provide it
 - **WHEN** the agent prepares the revision
 - **THEN** it retrieves the deployed revision's accepted spec and submits a complete revised spec with that base revision ID
-- **AND** the spec includes an observable example of the changed behavior on a record created under the base while retaining applicable earlier requirements
+- **AND** it copies unaffected requirement and scenario blocks verbatim, including their headings and steps
+- **AND** the spec includes an observable example of the changed behavior on a record created under the base
+
+#### Scenario: A revision changes an existing expectation
+- **GIVEN** the user asks to change a behavior covered by an existing requirement or scenario
+- **WHEN** the agent prepares the revision from the accepted spec
+- **THEN** it edits the affected blocks to reflect the requested behavior and copies the unrelated blocks verbatim
 
 ### Requirement: Install the skill alongside the app service
 The consumer skill SHALL be available as a portable ChatGPT package, with an option to reference one registered private MCP connection. For the live milestone trials, Hermes SHALL use that same skill with one direct loopback connection to the app service.

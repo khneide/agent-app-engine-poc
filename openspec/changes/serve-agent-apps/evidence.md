@@ -56,6 +56,12 @@ The comparison runner now includes `browser-url`, `headless-show`, and `headless
 
 A scripted Hermes substitute exercised fixture setup and evidence capture on all three cases. The independent client observed a browser URL only on the browser fixture and retrieved exactly bench press and rowing from the MCP-only fixture. The seven deterministic gateway tests also passed. Consumer behavior with the updated skill requires a live model run.
 
+### Preserve accepted spec text in additive revisions
+
+Later in that Ink Swatch Log session, Hermes retrieved the accepted live spec and said it would preserve the chat scenarios verbatim. Its browser-only submission rephrased four of those scenarios. Their text no longer matched the prior checks and the first acceptance plan omitted a reworded scenario. The skill now directs the consumer to revise a copy of the accepted document and copy the unaffected blocks verbatim.
+
+The `revision` and `headless-browser` cases compare each submitted spec with the exact accepted spec from the live base and report missing verbatim blocks. Scripted Hermes submissions exercised both observations through the loopback gateway. In each case, the harness recognized an additive spec with a changed purpose and the original blocks. It identified the original scenario as missing when the paired submission changed only a verb in that scenario. All four submissions named the correct base revision, and both prior rows remained available in every run. Evaluating live consumer adherence requires a model run.
+
 ## Clean-workspace service verification
 
 The verification copied 240 tracked and newly added source files into a temporary workspace with an empty service state directory. The copy excluded Git metadata, previous builds, app data, dependency directories, and prepared binaries. Both `npm ci` commands used the offline cache. Reference preparation verified the pinned PocketBase 0.40.6 and HTMX 4.0.2 assets, and Playwright used the cached Chromium headless shell. The run used macOS ARM64, Node.js 24.15.0, OpenSpec CLI 1.17.0, and the native macOS SQLite CLI.
