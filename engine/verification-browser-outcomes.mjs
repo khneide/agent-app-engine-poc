@@ -11,10 +11,22 @@ const literalColor = /#(?:[\da-f]{6}|[\da-f]{3})\b/gi;
 const renderedColor = /\b(?:computed|rendered|text|foreground|background) colou?r\b|\b(?:render\w*|display\w*|appears?)\b[^\n]*\bin\s+[^\n]*?(?:\bcolou?rs?\b|`?#)/i;
 const rowOrder = /\b(?:ordered|sorted|alphabetical(?:ly)?|ascending|descending|in (?:the )?(?:specified )?order)\b/i;
 const rowPairing = /\b(?:in|on) the same row\b|\b(?:each|every|corresponding) row\b[^\n]*\b(?:also|both|alongside|beside|next to|together|and)\b/i;
-const countWords = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const countWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const rowCount = new RegExp(
-  `\\b(${countWords.join("|")}|zero|\\d+)\\s+(?:(?!(?:in|on|per|for|of|by|each|are|is)\\b)[\\w-]+\\s+){0,2}rows?\\b`, "gi",
+  `\\b(${countWords.join("|")}|no|\\d+)\\s+((?:(?!(?:and|or|nor|in|on|per|for|of|by|each|are|is)\\b)[\\w-]+\\s+){0,2})rows?\\b`, "gi",
 );
+const listingVerb = String.raw`\b(?:shows?|displays?|lists?|renders?|contains?|has|have)`;
+const absencePrefix = new RegExp(String.raw`(?:^$|(?:${listingVerb}|\bthere (?:is|are)|\b(?:table|listing) with)(?: exactly)?\s+)$`, "i");
+const clauseEnd = String.raw`(?=$|[.!?;]|,? and (?:the|a|an|it|there)\b)`;
+const listingLocation = String.raw` (?:on|in) (?:(?:the|this|its) )?(?:browser|page|table|listing)`;
+const rowPresence = String.raw` (?:(?:is|are) (?:present|shown|displayed|rendered|listed|visible)|appear|remain)`;
+const emptyAlternative = String.raw` or (?:a|the) (?:visible )?(?:message|empty[- ]state)\b`;
+const absenceSuffix = new RegExp(`^(?:${listingLocation})?(?:${rowPresence})?(?:${listingLocation})?(?: in total)?(?:${clauseEnd}|${emptyAlternative})`, "i");
+const emptyListing = new RegExp(String.raw`(?:^|${listingVerb}\s+(?:(?:an?|the)\s+)?)empty (?:table|listing)${clauseEnd}|\b(?:table|listing) (?:is|remains|stays) empty${clauseEnd}`, "i");
+const emptySetup = /\bempty (?:browser )?(?:listing|view|table)\b|\b(?:without|no) (?:any )?(?:saved |stored )?(?:records|entries|items)\b/i;
+const dataRowModifiers = /^(?:(?:table|body|data|record|saved|stored|visible)\s+)*$/i;
+const uncertainPresence = /\b(?:no|not|never|neither|without|if|unless|whether|(?:message|label|text) (?:that|saying|reads?|states?|reports?|indicates?))\b/i;
+const inexactCount = /\b(?:not|never|at least|at most|up to|(?:no |not )?(?:more|less|fewer) than|between .+ and)(?: exactly)?\s*$/i;
 const freeColumns = /\b(?:additional|extra|other|unrelated) (?:visible )?(?:table )?columns?\s+(?:are (?:allowed|permitted|optional)|(?:may|can) (?:be (?:present|included|shown)|appear))\b|\b(?:may|can)\s+(?:also\s+)?(?:include|show|have|display)\s+(?:additional|extra|other|unrelated) (?:visible )?(?:table )?columns?\b/i;
 const namedHeaders = /\b(?:column(?: header)?s|headers) (?:named|labeled|labelled)\s+(`[^`\n]+`(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)`[^`\n]+`)*)/i;
 
@@ -37,7 +49,33 @@ function checkColors(clauses, property) {
 
 function countRows(word) {
   const index = countWords.indexOf(word);
-  return word === "zero" ? 0 : index >= 0 ? index : Number(word);
+  return word === "no" ? 0 : index >= 0 ? index : Number(word);
+}
+
+function rowCounts(outcome, setup, name) {
+  const counts = new Set();
+  const expectsEmptyListing = emptySetup.test(`${name}\n${setup}`);
+  for (const line of outcome.split("\n")) {
+    const clause = line.replace(/^\s*-\s+\*\*\w+\*\*\s+/, "")
+      .replace(/`[^`]*`|"[^"]*"|“[^”]*”/g, '""').trim();
+    const empty = emptyListing.exec(clause);
+    if (empty && !uncertainPresence.test(clause.slice(0, empty.index))) counts.add(0);
+    for (const match of clause.matchAll(rowCount)) {
+      const [phrase, word, modifiers] = match;
+      const before = clause.slice(0, match.index);
+      if (inexactCount.test(before)) continue;
+      const count = countRows(word.toLowerCase());
+      if (count === 0) {
+        const after = clause.slice(match.index + phrase.length);
+        // A negated row predicate can constrain its contents without emptying the listing.
+        if (!absencePrefix.test(before) || uncertainPresence.test(before) || !absenceSuffix.test(after)) continue;
+        // An application-specific modifier can name a subset of a populated listing.
+        if (!dataRowModifiers.test(modifiers) && !expectsEmptyListing) continue;
+      }
+      counts.add(count);
+    }
+  }
+  return counts;
 }
 
 export function scopedTableOutcome(scenario) {
@@ -73,8 +111,7 @@ export function browserOutcomes(scenario) {
   for (const [property, clauses] of Object.entries(byProperty)) {
     required.push(checkColors(clauses, property));
   }
-  const counts = new Set([...outcome.matchAll(rowCount)].map(match => countRows(match[1].toLowerCase())));
-  if (/\bempty (?:listing|table)\b/i.test(outcome)) counts.add(0);
+  const counts = rowCounts(outcome, setup, scenario.name);
   const ordered = /\b(?:rows?|table|listing)\b/i.test(outcome) && rowOrder.test(outcome);
   const paired = rowPairing.test(outcome);
   if (counts.size || ordered || paired) {

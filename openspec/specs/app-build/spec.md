@@ -189,6 +189,12 @@ When deriving checks, the service SHALL require browser assertions for explicit 
 - **WHEN** the candidate renders an empty table or omits the table for the empty state as allowed by the check
 - **THEN** the stored observation records zero data rows
 
+#### Scenario: A populated listing prohibits placeholder content
+- **GIVEN** a browser scenario expects a saved row and requires a visible label on its control
+- **AND** the scenario prohibits placeholder text on any control or row
+- **WHEN** the service derives and validates the browser check
+- **THEN** the service can freeze a check that exercises the saved row and its label without requiring an empty listing
+
 #### Scenario: A listing may show additional columns
 - **GIVEN** a browser scenario specifies values that appear together in a fixed number and order of rows and permits additional columns
 - **WHEN** the service derives and exercises the check

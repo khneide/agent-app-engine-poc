@@ -11,6 +11,7 @@ import { Agent } from "undici";
 import { buildDirectory, inspectBuild } from "./build.mjs";
 import { generatePackage } from "./generate.mjs";
 import { createMastraVerificationPlanner } from "./mastra-verifier.mjs";
+import { browserOutcomes } from "./verification-browser-outcomes.mjs";
 import { deriveVerification, extractScenarios, readFrozenChecks, revisionVerificationPlanSchema } from "./verification-plan.mjs";
 
 const spec = `# Inventory Specification
@@ -335,6 +336,89 @@ test("a malformed top-level draft uses the one available retry for a complete re
   assert.equal(result.status, "planned", result.message);
   const frozen = await readFrozenChecks(root, result.checks);
   assert.deepEqual(frozen.cases.map(item => item.steps), [empty.steps, saved.steps]);
+});
+
+const deleteLabelSpec = `# Saved swatch display
+
+## Purpose
+
+Browse and remove saved swatches.
+
+## Requirements
+
+### Requirement: Polished page presentation
+The page SHALL present a balanced, readable layout: a centered column with comfortable spacing, each row showing a small color chip in the record's family color beside the ink name, and consistently styled add-form and sort controls. Every delete control SHALL display the visible word \`Delete\` as its label — never a decorative glyph, pseudo-element character, or placeholder text.
+
+#### Scenario: Delete controls show a clear label
+- **GIVEN** the page shows a row for a saved swatch
+- **WHEN** the user views that row's delete control
+- **THEN** the control displays the visible text \`Delete\`
+- **AND** no control or row on the page renders placeholder text or garbled glyph characters
+`;
+
+test("browser outcomes distinguish an empty listing from a negative statement about row contents", () => {
+  const [archived] = extractScenarios(deleteLabelSpec);
+  assert.ok(!browserOutcomes(archived).some(({ description }) => /exactly 0 data rows/.test(description)));
+  const observe = outcome => browserOutcomes({
+    requirement: "View the browser listing", name: "Browse the results",
+    body: `- **WHEN** the user opens the browser page\n- **THEN** ${outcome}`,
+  });
+  for (const outcome of [
+    "no row on the page renders placeholder text",
+    "no data rows render placeholder text",
+    "the page shows no rows with placeholder text",
+    "the page shows no placeholder rows",
+    "the page shows no row count",
+    "no rows are deleted",
+    "the page shows at most two rows",
+    "the page shows the message `No rows`",
+    "the page shows a message about an empty table",
+    "the page shows a message saying there are no rows",
+    "the browser reports whether the table is empty",
+    "the page does not show an empty table",
+  ]) {
+    assert.deepEqual(observe(outcome), [], outcome);
+  }
+  const emptyTable = { action: "assert-table", rows: [], comparison: "equals" };
+  for (const outcome of [
+    "the page shows no data rows",
+    "no rows are displayed",
+    "no body rows are present in the table",
+    "there are no rows on the page",
+    "the table has 0 rows",
+    "the history shows either the table with zero body rows or a visible message",
+    "the page renders an empty listing",
+    "the table is empty",
+  ]) {
+    const [observation] = observe(outcome);
+    assert.match(observation?.description ?? "", /exactly 0 data rows/, outcome);
+    assert.equal(observation.covered([emptyTable]), true, outcome);
+    assert.equal(observation.covered([stock]), false, outcome);
+  }
+});
+
+test("a saved-row label check freezes without an invented empty table assertion", async t => {
+  const { root } = await fixture(t, deleteLabelSpec);
+  const steps = [
+    { action: "open", path: "/" },
+    { action: "fill", label: "Ink name", value: "Aurora Black" },
+    { action: "fill", label: "Color family", value: "black" },
+    { action: "click", role: "button", name: "Add swatch" },
+    { action: "assert-table", comparison: "equals", cellComparison: "contains", rows: [["Aurora Black"]] },
+    { action: "assert-visible", text: "Delete" },
+  ];
+  const result = await deriveVerification({ buildDir: root, planner: {
+    plan({ spec: submitted, scenarios, correction }) {
+      assert.equal(submitted, deleteLabelSpec);
+      assert.equal(scenarios[0].name, "Delete controls show a clear label");
+      assert.doesNotMatch((scenarios[0].browserObservations ?? []).join("\n"), /exactly 0 data rows/);
+      assert.equal(correction, undefined);
+      return { status: "planned", checks: [{ scenario: "S1", steps }] };
+    },
+  } });
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.cases[0].steps, steps);
 });
 
 test("verification planning rejects visible-text substitutes for browser outcomes", async t => {
