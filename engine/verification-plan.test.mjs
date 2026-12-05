@@ -548,6 +548,25 @@ test("the oMLX verifier uses its local planning deadlines and schema-constrained
   assert.equal(JSON.parse(request.messages.at(-1).content).spec, spec);
 });
 
+test("the Mastra verifier reports a truncated HTTP 200 response without exposing its contents", async () => {
+  const planner = createMastraVerificationPlanner({
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "truncated-fixture" },
+    fetch() {
+      return Response.json({
+        id: "truncated-plan", model: "truncated-fixture", created: 1,
+        choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: '{"test":"output canary' } }],
+      });
+    },
+  });
+  await assert.rejects(planner.plan({ spec, scenarios: extractScenarios(spec) }), {
+    message: "The verification planner reached the output limit. Return a complete plan within the output token budget.",
+    diagnostic: {
+      stage: "verification-planning", code: "verification-response-incomplete",
+      message: "The verification planner reached the output limit. Return a complete plan within the output token budget.",
+    },
+  });
+});
+
 test("an oMLX plan can finish beyond the HTTP client's header timeout and still honors a shorter model deadline", async t => {
   const httpClient = new Agent({ headersTimeout: 50 });
   const server = createServer((_req, res) => {
@@ -578,9 +597,9 @@ test("an oMLX plan can finish beyond the HTTP client's header timeout and still 
   const planner = makePlanner(10_000);
   const planningBudget = planner.identity.settings.stages.plan.totalMs;
   assert.deepEqual(await planner.plan(input), plan);
-  await assert.rejects(makePlanner(100).plan(input), /model request/);
+  await assert.rejects(makePlanner(100).plan(input), /model request exceeded its deadline/);
   const correction = { mode: "scoped", targets: { checks: [{ scenario: "S2", entries: [] }] }, diagnostics: [] };
-  await assert.rejects(planner.plan({ ...input, correction }, { elapsedMs: planningBudget - 100 }), /model request/);
+  await assert.rejects(planner.plan({ ...input, correction }, { elapsedMs: planningBudget - 100 }), /model request exceeded its deadline/);
   await assert.rejects(planner.plan({ ...input, correction }, { elapsedMs: planningBudget }), /planning deadline expired/);
 });
 
@@ -613,7 +632,7 @@ test("the Mastra verifier requires a transition in a planned revision response",
   assert.match(prompt, /"transitions":\s*\{[^}]*"minItems":\s*1/);
   assert.equal(revisionVerificationPlanSchema.safeParse({ ...revisionPlan, transitions: [] }).success, false);
   output = plan;
-  await assert.rejects(planner.plan(input), /model request|complete declarative plan/);
+  await assert.rejects(planner.plan(input), /transitions: Use the expected array type/);
   output = { status: "needs-clarification", scenario: "S2", question: "Which bin is used?" };
   assert.deepEqual(await planner.plan(input), output);
 

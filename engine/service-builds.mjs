@@ -95,8 +95,9 @@ function summarizeBuild(record) {
     question: preview(question), scenario: preview(scenario), message: preview(message ?? latest?.message),
     ...(diagnostics?.length && {
       diagnosticCount: diagnostics.length,
-      diagnostics: diagnostics.slice(0, summarySampleLimit).map(({ code, scenario, scenarioId, message }) => ({
-        code: preview(code), scenario: preview(scenario), scenarioId: preview(scenarioId), message: preview(message),
+      diagnostics: diagnostics.slice(0, summarySampleLimit).map(({ code, stage, scenario, scenarioId, message }) => ({
+        code: preview(code), ...(stage && { stage: preview(stage) }), scenario: preview(scenario), scenarioId: preview(scenarioId),
+        message: preview(message),
       })),
     }),
     ...(!pending(record) && verification && { verification: summarizeVerification(verification) }),

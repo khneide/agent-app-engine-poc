@@ -195,6 +195,14 @@ class PlanRejection extends Error {
   }
 }
 
+export class VerificationPlannerError extends Error {
+  constructor(stage, code, message, { correctable = false } = {}) {
+    super(message);
+    this.diagnostic = { stage, code, message };
+    this.correctable = correctable;
+  }
+}
+
 function scenarioDiagnostic(code, scenario, message) {
   return { code, scenarioId: scenario.id, scenario: scenario.name, message };
 }
@@ -834,19 +842,28 @@ export async function deriveVerification({ buildDir, planner, base, acceptedSpec
   for (let attempt = 1; attempt <= maxPlanningAttempts; attempt += 1) {
     const request = correction ? correctionInput(input, correction, targets, current, prior, scope) : input;
     if (correction) await retainPlanningEvidence(buildDir, `correction-request-${attempt}.json`, request);
-    const response = await planner.plan(request,
-      { elapsedMs: Math.floor(performance.now() - started), attempt, recordModelCall });
-    if (correction) {
-      await retainPlanningEvidence(buildDir, `correction-${attempt}.json`, {
-        mode: request.correction.mode, response: response ?? null,
-      });
-    }
-    let draft = response;
-    let result;
+    let draft, result;
     try {
-      if (targets) draft = applyCorrection(correction.previousDraft, response, targets);
+      draft = await planner.plan(request,
+        { elapsedMs: Math.floor(performance.now() - started), attempt, recordModelCall });
+      if (correction) {
+        await retainPlanningEvidence(buildDir, `correction-${attempt}.json`, {
+          mode: request.correction.mode, response: draft ?? null,
+        });
+      }
+      if (targets) draft = applyCorrection(correction.previousDraft, draft, targets);
       result = validateDraft(draft, current.scenarios, prior, base, scope);
     } catch (error) {
+      if (error instanceof VerificationPlannerError) {
+        const diagnostics = [error.diagnostic];
+        if (correction) {
+          await retainPlanningEvidence(buildDir, `correction-${attempt}.json`, {
+            mode: request.correction.mode, diagnostics,
+          });
+        }
+        if (!error.correctable) return { status: "failed", diagnostics, message: error.message };
+        error = new PlanRejection(diagnostics);
+      }
       if (!(error instanceof PlanRejection)) throw error;
       latestRejection = error;
       const targetIds = [...new Set(error.targets?.map(target => target.scenario))];

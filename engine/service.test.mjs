@@ -13,6 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { addWorkoutBreakdown, writeWorkoutSource } from "../acceptance/workout-tracker/generation-fixture.mjs";
 import { buildDirectory, recordSubmission, writeBuildRecord } from "./build.mjs";
+import { createMastraVerificationPlanner } from "./mastra-verifier.mjs";
 import { startAppService } from "./service.mjs";
 import { readFrozenChecks } from "./verification-plan.mjs";
 
@@ -445,6 +446,64 @@ test("MCP polling bounds failed observations while full inspection returns the s
   assert.deepEqual(planningFailure.diagnostics.map(issue => issue.scenarioId), ["S1", "S2", "S3"]);
   assert.equal(planningFailure.diagnostics[0].code, "missing-scenario-coverage");
   assert.ok(planningFailure.diagnostics.every(issue => issue.message.length <= 320));
+});
+
+test("MCP inspection reports an unusable planner correction even when the provider completed both calls", async t => {
+  const { stateDir } = await fixture(t);
+  const secret = "mock-planner-output-credential-canary";
+  const requests = [];
+  const verificationPlanner = createMastraVerificationPlanner({
+    env: { APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "planner-fixture" },
+    fetch(_url, { body }) {
+      const input = JSON.parse(JSON.parse(body).messages.at(-1).content);
+      requests.push(input);
+      const content = input.correction ? JSON.stringify({
+        status: "planned", checks: [{ scenario: "S1", steps: [{ action: secret }] }],
+        [secret]: secret,
+      }) : null;
+      return Response.json({
+        id: "planner-completion", model: "planner-fixture", created: 1,
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }],
+      });
+    },
+  });
+  const service = await startAppService({
+    stateDir, port: 0, verificationPlanner,
+    builder: { get identity() { assert.fail("The builder should not start"); } },
+  });
+  t.after(() => service.close());
+  const client = await connect(t, service.url);
+  const { buildId } = await call(client, "submit_build", { spec, requestId: "bad-planner-correction" });
+  const summary = await untilBuild(client, buildId, complete, { view: "summary" });
+  const full = await call(client, "get_build", { buildId, includeSpec: true });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].correction.mode, "replacement");
+  assert.equal(requests[1].correction.previousDraft, null);
+  assert.equal(requests[1].correction.diagnostics[0].code, "verification-response-missing");
+  assert.equal(summary.status, "failed");
+  assert.equal(summary.stage, "verification-planning");
+  assert.equal(summary.revisionId, undefined);
+  assert.deepEqual(summary.diagnostics, full.diagnostics);
+  assert.equal(summary.diagnosticCount, 1);
+  assert.equal(summary.diagnostics[0].code, "verification-response-invalid-schema");
+  assert.equal(summary.diagnostics[0].stage, "verification-correction");
+  assert.match(summary.diagnostics[0].message, /checks\.0\.steps\.0\.action: Use a value allowed by the schema/);
+  assert.equal(full.spec, spec);
+  assert.deepEqual(full.modelCalls.map(({ stage, attempt, httpStatus, outcome }) =>
+    [stage, attempt, httpStatus, outcome]), [
+    ["verification-planning", 1, 200, "success"], ["verification-correction", 2, 200, "success"],
+  ]);
+  assert.ok(!JSON.stringify(full).includes(secret));
+  const buildDir = buildDirectory(stateDir, buildId);
+  for (const path of ["checks.json", "workspace"]) {
+    await assert.rejects(access(join(buildDir, path)), { code: "ENOENT" });
+  }
+  const planningDir = join(buildDir, "verification-planning");
+  for (const file of await readdir(planningDir)) {
+    assert.ok(!(await readFile(join(planningDir, file), "utf8")).includes(secret));
+  }
+  const correction = JSON.parse(await readFile(join(planningDir, "correction-2.json"), "utf8"));
+  assert.deepEqual(correction, { mode: "replacement", diagnostics: full.diagnostics });
 });
 
 test("invalid and ambiguous specs receive actionable outcomes before builder work", async t => {

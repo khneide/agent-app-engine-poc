@@ -120,7 +120,7 @@ The service SHALL retain per-call measurements for an accepted build's Mastra mo
 - **AND** with the repair setting unset, all stages inherit the global setting or provider default
 
 ### Requirement: Correct rejected acceptance plans before generation
-The service SHALL allow one corrective retry within the original planning deadline. When validation identifies safe section and scenario targets, it SHALL request scoped edits, preserve untouched entries, and validate the merged plan. Otherwise it SHALL request a complete replacement. The service SHALL retain rejected drafts, diagnostics, and corrections privately and freeze only a validated plan. Valid clarification and unsupported outcomes SHALL remain terminal.
+The service SHALL allow one correction within the original planning deadline, with scoped edits for safe targets and a full replacement otherwise. It SHALL distinguish unusable responses from request failures and deadlines. It SHALL retain admitted drafts and corrections privately and record only sanitized diagnostics for unusable responses. The service SHALL freeze only a validated plan. Valid clarification and unsupported outcomes SHALL remain terminal.
 
 #### Scenario: Correct an incomplete revision plan under the accepted build ID
 - **GIVEN** a revised submission rewords a checked base scenario and includes an upgrade scenario
@@ -141,6 +141,18 @@ The service SHALL allow one corrective retry within the original planning deadli
 - **WHEN** the service requests its one correction
 - **THEN** the planner receives the complete planning context and rejected draft for a replacement
 - **AND** the service validates the replacement within the remaining planning time
+
+#### Scenario: A successful provider call returns an unusable planning response
+- **GIVEN** the adapter successfully receives a reply with invalid JSON, a mismatched schema, or missing or truncated structured output
+- **WHEN** the first attempt cannot yield a draft the service can validate
+- **THEN** the service records a planning-response diagnostic and requests a complete replacement within the remaining planning deadline
+- **AND** it retains the successful adapter measurement and saves only sanitized diagnostics for the unusable reply
+- **AND** when the replacement is unusable, build inspection reports the correction stage and the specific response issue without freezing checks or opening a builder workspace
+
+#### Scenario: A verification planning request fails or reaches its deadline
+- **WHEN** the request fails at the provider or transport, or exceeds its deadline
+- **THEN** the service reports a request or deadline diagnostic for the affected attempt without exposing provider error bodies
+- **AND** the planning correction budget does not cause an additional request
 
 #### Scenario: Exhaust the planning correction budget
 - **GIVEN** the independent planner returns a draft that fails validation

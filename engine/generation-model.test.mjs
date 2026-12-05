@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -486,6 +486,64 @@ test("a provider error retains an actionable stage diagnostic without persisting
   });
 });
 
+test("verification model request failures do not use the planning correction", async t => {
+  for (const failure of [
+    {
+      name: "HTTP rejection", httpStatus: 401, code: "verification-provider-request", message: /HTTP 401.*credentials/,
+      fetch: () => Response.json({ error: { message: credential } }, { status: 401 }),
+    },
+    {
+      name: "transport", code: "verification-provider-request", message: /did not complete the model request/,
+      fetch() { throw new TypeError(credential); },
+    },
+    {
+      name: "deadline", code: "verification-planner-deadline", message: /model request exceeded its deadline/,
+      fetch: options => delay(2000, reply({ text: credential }), { signal: options.signal }),
+    },
+  ]) {
+    await t.test(failure.name, async t => {
+      const stateDir = await mkdtemp(join(tmpdir(), "app-engine-planner-request-"));
+      t.after(() => rm(stateDir, { recursive: true, force: true }));
+      let calls = 0;
+      const verificationPlanner = createMastraVerificationPlanner({
+        env: {
+          APP_ENGINE_PROVIDER: "ollama", APP_ENGINE_MODEL: "planner-fixture", APP_ENGINE_MODEL_STEP_TIMEOUT_MS: "200",
+        },
+        fetch(_url, options) {
+          calls += 1;
+          return failure.fetch(options);
+        },
+      });
+      const build = await generatePackage({
+        stateDir, specPath, verificationPlanner,
+        builder: { get identity() { assert.fail("The builder should not start"); } },
+      });
+      assert.equal(calls, 1);
+      assert.equal(build.status, "failed");
+      assert.equal(build.stage, "verification-planning");
+      assert.equal(build.diagnostics.length, 1);
+      const [diagnostic] = build.diagnostics;
+      assert.equal(diagnostic.stage, "verification-planning");
+      assert.equal(diagnostic.code, failure.code);
+      assert.match(diagnostic.message, failure.message);
+      assert.equal(build.message, diagnostic.message);
+      assert.equal(build.revisionId, undefined);
+      assert.equal(build.modelCalls.length, 1);
+      const [modelCall] = build.modelCalls;
+      assert.equal(modelCall.httpStatus, failure.httpStatus);
+      assert.equal(modelCall.outcome, "error");
+      assert.equal(modelCall.errorKind, failure.name === "deadline" ? "deadline" : "provider");
+      const retained = await inspectBuild({ stateDir, buildId: build.buildId });
+      assert.deepEqual(retained, build);
+      assert.ok(!JSON.stringify(retained).includes(credential));
+      const buildDir = join(stateDir, "builds", build.buildId);
+      for (const path of ["checks.json", "verification-planning", "workspace"]) {
+        await assert.rejects(access(join(buildDir, path)), { code: "ENOENT" });
+      }
+    });
+  }
+});
+
 test("concurrent builds retain their own planning, correction, design, implementation and repair costs", async t => {
   const root = await mkdtemp(join(tmpdir(), "app-engine-stage-costs-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -528,17 +586,22 @@ The browser SHALL display the current status.
       if (!input.correction) {
         if (++initialPlans === 2) bothStarted();
         await startedBoth;
-        return reply({ text: JSON.stringify({ status: "planned", checks: [] }),
+        return reply({ text: completes ? `{ invalid JSON ${credential}` : JSON.stringify({ status: "planned", checks: [] }),
           usage: { prompt_tokens: completes ? 50 : 60, completion_tokens: 7 } });
       }
       if (!completes) {
+        assert.equal(input.correction.mode, "scoped");
         // A transport can ignore cancellation. Keep it pending past Mastra's deadline.
         await delay(2400);
         return reply({ text: "Too late to correct" });
       }
+      assert.equal(input.correction.mode, "replacement");
+      assert.equal(input.correction.previousDraft, null);
+      assert.equal(input.correction.diagnostics[0].code, "verification-response-invalid-json");
+      assert.ok(!JSON.stringify(body).includes(credential));
       const steps = [{ action: "open", path: "/" }, { action: "assert-visible", text: ready }];
       return reply({
-        text: JSON.stringify({ status: "corrected", checks: [{ scenario: "S1", entries: [{ steps }] }] }),
+        text: JSON.stringify({ status: "planned", checks: [{ scenario: "S1", steps }] }),
         usage: {
           prompt_tokens: 75, completion_tokens: 15,
           prompt_tokens_details: { cached_tokens: 40 }, completion_tokens_details: { reasoning_tokens: 0 },
@@ -583,9 +646,21 @@ routerAdd("GET", "/{$}", e => e.html(200, "<p>${before}</p>"));\n` } }),
   const { outputTokens, cachedInputTokens, reasoningOutputTokens } = passed.modelCalls[1];
   assert.deepEqual([outputTokens, cachedInputTokens, reasoningOutputTokens], [15, 40, 0]);
   assert.ok(passed.modelCalls.every(call => call.elapsedMs >= 0 && call.outcome === "success"));
+  assert.equal(passed.modelCalls[0].httpStatus, 200);
+  const planningDir = join(stateDir, "builds", passed.buildId, "verification-planning");
+  const rejected = JSON.parse(await readFile(join(planningDir, "rejected-1.json"), "utf8"));
+  assert.equal(rejected.previousDraft, null);
+  assert.equal(rejected.diagnostics[0].stage, "verification-planning");
+  assert.equal(rejected.diagnostics[0].code, "verification-response-invalid-json");
+  assert.equal(JSON.parse(await readFile(join(planningDir, "correction-2.json"), "utf8")).response.status, "planned");
+  for (const file of await readdir(planningDir)) {
+    assert.ok(!(await readFile(join(planningDir, file), "utf8")).includes(credential));
+  }
 
   assert.equal(failed.status, "failed");
   assert.equal(failed.stage, "verification-planning");
+  assert.equal(failed.diagnostics[0].code, "verification-planner-deadline");
+  assert.equal(failed.diagnostics[0].stage, "verification-correction");
   assert.equal(failed.modelCalls[0].inputTokens, 60);
   assert.equal(failed.modelCalls.length, 2);
   const { elapsedMs, ...correction } = failed.modelCalls[1];
