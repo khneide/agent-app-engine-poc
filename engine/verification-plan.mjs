@@ -14,6 +14,8 @@ const path = text.refine(value => /^\/(?!\/)/.test(value) && !/[\\\s#]/.test(val
 const fieldPath = z.array(z.union([text, z.number().int().nonnegative()])).max(20);
 const count = z.number().int().nonnegative().max(1000);
 const rowScope = z.strictObject({ table: text.optional(), index: count });
+const assertionRowScope = z.union([rowScope, z.strictObject({ table: text.optional(), text })]);
+const textRole = z.enum(["alert", "heading", "region", "status", "cell", "rowheader", "button", "link"]);
 const comparison = z.enum(["equals", "contains"]);
 const action = (name, fields = {}) => z.strictObject({ action: z.literal(name), ...fields });
 
@@ -51,16 +53,17 @@ const step = z.discriminatedUnion("action", [
   action("respond-confirmation", { response: z.enum(["accept", "dismiss"]), name: text.optional() }),
   action("assert-visible", { text, count: count.optional() }),
   action("assert-text", {
-    role: z.enum(["alert", "heading", "region", "status", "cell", "rowheader"]),
-    name: text.optional(), comparison, expected: text,
+    role: textRole, name: text.optional(), comparison, expected: text, row: assertionRowScope.optional(),
   }),
   action("assert-value", { label: text, expected: z.string().max(4000) }),
   action("assert-color", {
-    text,
+    text: text.optional(),
+    target: z.strictObject({ role: textRole.or(z.literal("img")), name: text }).optional(),
     expected: z.string().regex(hexColor, "Use an RGB hex color such as #123456."),
     property: z.enum(["color", "background-color"]).optional(),
-    row: rowScope.optional(),
-  }),
+    row: assertionRowScope.optional(),
+  }).refine(step => Boolean(step.text) !== Boolean(step.target),
+    "Select the element with exact text or a named role target."),
   action("assert-table", {
     name: text.optional(), comparison, rows: z.array(z.array(text)).max(1000),
     columns: z.array(text).min(1).max(100).optional(),

@@ -173,6 +173,8 @@ Run the deterministic suite after also preparing the workout reference. This sui
 node --test engine/*.test.mjs acceptance/workout-tracker/*.test.mjs
 ```
 
+The swatch row test saves swatches in a disposable PocketBase database. It verifies that the Aurora Black row shows the rendered Delete label and a visible chip with background `#1c1c1e`, then confirms that candidates with defective labels or chips fail verification. [Swatch row fixture](acceptance/ink-swatch-log/visible-row/openspec/specs/ink-swatch-log/spec.md)
+
 For the opt-in live run, start oMLX with a model that supports tool calls. In the ignored `.env.milestone3.local` file, set `APP_ENGINE_MODEL` to the exact ID advertised by `GET /v1/models` and add your oMLX API key. The example uses Qwen4. [oMLX setup](https://github.com/jundot/omlx#getting-started)
 
 ```dotenv
@@ -390,6 +392,7 @@ openspec validate serve-agent-apps --type change --strict --no-interactive
 (cd examples/workout-tracker && openspec validate workout-tracking --type spec --strict --no-interactive)
 (cd examples/workout-tracker/revisions/by-exercise && openspec validate workout-tracking --type spec --strict --no-interactive)
 (cd examples/ink-swatch-log/revisions/family-colors && openspec validate ink-swatch-log --type spec --strict --no-interactive)
+(cd acceptance/ink-swatch-log/visible-row && openspec validate ink-swatch-log --type spec --strict --no-interactive)
 ```
 
-The example has its own OpenSpec root so it can be submitted as input to the engine. These checks validate the documents' structure. The milestones add executable checks against a running package. [OpenSpec CLI](https://github.com/Fission-AI/OpenSpec/blob/main/docs/cli.md)
+The example and acceptance submissions have their own OpenSpec roots so they can be submitted as input to the engine. These checks validate the documents' structure. The milestones add executable checks against a running package. [OpenSpec CLI](https://github.com/Fission-AI/OpenSpec/blob/main/docs/cli.md)

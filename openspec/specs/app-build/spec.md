@@ -182,7 +182,7 @@ The service SHALL determine revision coverage before invoking the planner. Reuse
 - **AND** the service freezes the retained checks with a transition that writes data through the base and observes the outcome through the candidate
 
 ### Requirement: Observe explicit browser outcomes in derived checks
-When deriving checks, the service SHALL require browser assertions for explicit rendered colors and tabular row outcomes it recognizes in a browser scenario. A check SHALL read computed colors from visible targets and compare exact row counts and order against the browser's data rows when requested. Unsupported observations SHALL produce an actionable diagnostic before the builder starts. Previously frozen checks SHALL remain executable.
+The service SHALL require assertions for recognized browser outcomes. Checks SHALL observe exact visible control text, computed colors of visible targets, and requested row counts and order. Checks SHALL select the unique row when the scenario identifies it by visible text. Unsupported observations SHALL produce an actionable diagnostic before the builder starts. Previously frozen checks SHALL remain executable.
 
 #### Scenario: Visible text alone leaves browser outcomes unchecked
 - **GIVEN** browser scenarios specify rendered RGB hex colors, associated values in ordered rows, and an empty listing
@@ -206,6 +206,12 @@ When deriving checks, the service SHALL require browser assertions for explicit 
 - **AND** the scenario prohibits placeholder text on any control or row
 - **WHEN** the service derives and validates the browser check
 - **THEN** the service can freeze a check that exercises the saved row and its label without requiring an empty listing
+
+#### Scenario: A saved row specifies a visible control label and the background of a named visual
+- **GIVEN** browser scenarios require exact visible button text and a visible named image with a computed background color in an identified saved row
+- **WHEN** the drafted checks only activate the button by its accessible name or assert the color of neighboring text
+- **THEN** planning requests a rendered-text assertion on the actual button and a computed background-color assertion on the named image in the identified row
+- **AND** verification rejects a button with only an accessible label and a glyph, or an image that is missing, hidden, ambiguous, miscolored, or in another row
 
 #### Scenario: A listing may show additional columns
 - **GIVEN** a browser scenario specifies values that appear together in a fixed number and order of rows and permits additional columns

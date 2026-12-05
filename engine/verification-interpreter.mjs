@@ -215,6 +215,32 @@ function visibleTable(page, name) {
   return page.getByRole("table", { name, exact: true }).filter({ visible: true });
 }
 
+function browserScope(page, row) {
+  if (!row) return page;
+  const rows = dataRows(page, visibleTable(page, row.table));
+  if (row.text === undefined) return rows.nth(row.index);
+  return rows.filter({ has: page.getByText(row.text, { exact: true }).filter({ visible: true }) });
+}
+
+function namedRole(scope, { role = "button", name }) {
+  return scope.getByRole(role, { name, exact: true });
+}
+
+async function observeVisibleTarget(scope, locator, row, property) {
+  if (row?.text !== undefined) {
+    const visibleRows = await scope.count();
+    if (visibleRows !== 1) return { visibleRows };
+  }
+  return locator.filter({ visible: true }).evaluateAll((elements, property) => {
+    const visible = elements.filter(element => element.checkVisibility({
+      opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true,
+    }));
+    if (visible.length !== 1) return { visibleTargets: visible.length };
+    const [element] = visible;
+    return property ? getComputedStyle(element).getPropertyValue(property) : element.innerText?.trim() ?? "";
+  }, property);
+}
+
 async function positionedCells(cells) {
   return cells.evaluateAll(elements => elements.map(cell => {
     const ariaIndex = cell.getAttribute("aria-colindex");
@@ -369,9 +395,8 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
     if (step.expectError) Object.assign(entry, { expected, observed });
   }
 
-  function control(page, { row, role = "button", name }) {
-    const scope = row ? dataRows(page, visibleTable(page, row.table)).nth(row.index) : page;
-    return scope.getByRole(role, { name, exact: true });
+  function control(page, step) {
+    return namedRole(browserScope(page, step.row), step);
   }
 
   async function execute(step, entry) {
@@ -429,10 +454,15 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
         break;
       }
       case "assert-text": {
-        const locator = page.getByRole(step.role, { name: step.name, exact: true });
+        const scope = browserScope(page, step.row);
+        const locator = namedRole(scope, step);
+        if (step.row) entry.row = step.row;
         const matches = step.comparison === "equals" ? isDeepStrictEqual : contains;
-        const observed = await pollAssertion(() => locator.innerText(), text => matches(text.trim(), step.expected));
-        assertObservation(entry, step.expected, observed.trim(), step.comparison);
+        const observed = await pollAssertion(
+          () => observeVisibleTarget(scope, locator, step.row),
+          text => matches(text, step.expected),
+        );
+        assertObservation(entry, step.expected, observed, step.comparison);
         break;
       }
       case "assert-value": {
@@ -445,10 +475,10 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
         const property = step.property ?? "color";
         const expected = rgbColor(step.expected);
         Object.assign(entry, { expected, property, ...(step.row && { row: step.row }) });
-        const scope = step.row ? dataRows(page, visibleTable(page, step.row.table)).nth(step.row.index) : page;
-        const locator = scope.getByText(step.text, { exact: true }).filter({ visible: true });
+        const scope = browserScope(page, step.row);
+        const locator = step.target ? namedRole(scope, step.target) : scope.getByText(step.text, { exact: true });
         const observed = await pollAssertion(
-          () => locator.evaluate((element, key) => getComputedStyle(element).getPropertyValue(key), property),
+          () => observeVisibleTarget(scope, locator, step.row, property),
           color => color === expected,
         );
         assertObservation(entry, expected, observed);
@@ -474,7 +504,7 @@ async function sampleCheck(item, check, { packageDir, basePackageDir, dataRoot, 
   let phase = transition ? "base" : "candidate";
   async function run(steps) {
     for (const step of steps) {
-      const label = step.operation ?? step.label ?? step.name ?? step.text ?? step.path ?? step.after;
+      const label = step.operation ?? step.label ?? step.name ?? step.target?.name ?? step.text ?? step.path ?? step.after;
       const entry = { phase, action: step.action, ...(label !== undefined && { target: label }) };
       result.steps.push(entry);
       try {

@@ -30,6 +30,53 @@ const inexactCount = /\b(?:not|never|at least|at most|up to|(?:no |not )?(?:more
 const freeColumns = /\b(?:additional|extra|other|unrelated) (?:visible )?(?:table )?columns?\s+(?:are (?:allowed|permitted|optional)|(?:may|can) (?:be (?:present|included|shown)|appear))\b|\b(?:may|can)\s+(?:also\s+)?(?:include|show|have|display)\s+(?:additional|extra|other|unrelated) (?:visible )?(?:table )?columns?\b/i;
 const namedHeaders = /\b(?:column(?: header)?s|headers) (?:named|labeled|labelled)\s+(`[^`\n]+`(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)`[^`\n]+`)*)/i;
 
+const namedRow = /\brow (?:containing|for) `([^`\n]+)`/i;
+const namedTable = /\b(?:in|of) (?:the )?`([^`\n]+)` table\b/i;
+const controlText = /\b(button|link) (?:with|shows?|displays?|renders?) (?:the )?visible (?:text|label) `([^`\n]+)`/i;
+const imageBackground = /\b(?:visible )?image named `([^`\n]+)` with (?:the )?(?:computed )?`?background-color`? `?(#[\da-f]{6}|#[\da-f]{3})(?![\w-])/i;
+
+function scopedRow(clause) {
+  const [, text] = namedRow.exec(clause) ?? [];
+  const [, table] = namedTable.exec(clause) ?? [];
+  return text && { text, ...(table && { table }) };
+}
+
+function requiredRow(row) {
+  return row ? ` in the row containing ${JSON.stringify(row.text)}${row.table
+    ? ` in the ${JSON.stringify(row.table)} table` : ""}` : "";
+}
+
+function checksRow(step, row) {
+  return !row || (step.row?.text === row.text && (!row.table || step.row.table === row.table));
+}
+
+function checkControlText(clause) {
+  const match = controlText.exec(clause);
+  if (!match || uncertainPresence.test(clause.slice(0, match.index))) return;
+  const [, matchedRole, expected] = match;
+  const role = matchedRole.toLowerCase();
+  const row = scopedRow(clause);
+  return {
+    description: `use assert-text to check that the ${role} has visible text equal to ${JSON.stringify(expected)}${requiredRow(row)}`,
+    covered: steps => steps.some(step => step.action === "assert-text" && step.role === role
+      && step.comparison === "equals" && step.expected === expected && checksRow(step, row)),
+  };
+}
+
+function checkImageBackground(clause) {
+  const match = imageBackground.exec(clause);
+  if (!match || uncertainPresence.test(clause.slice(0, match.index))) return;
+  const [, name, hex] = match;
+  const expected = rgbColor(hex);
+  const row = scopedRow(clause);
+  return {
+    description: `use assert-color with target role img and name ${JSON.stringify(name)} to check computed background-color ${expected}${requiredRow(row)}`,
+    covered: steps => steps.some(step => step.action === "assert-color" && step.property === "background-color"
+      && step.target?.role === "img" && step.target.name === name && rgbColor(step.expected) === expected
+      && checksRow(step, row)),
+  };
+}
+
 function checkColors(clauses, property) {
   const colors = [...new Set(clauses.flatMap(line => [...line.matchAll(literalColor)].map(match => rgbColor(match[0]))))];
   const targets = clauses.some(line => /\bboth\b/i.test(line)) ? 2 : 1;
@@ -38,7 +85,7 @@ function checkColors(clauses, property) {
       ? `use assert-color to check ${property} values ${colors.join(", ")} on the specified text`
       : `use assert-color to check the computed ${property} on the specified text`,
     covered(steps) {
-      const checks = steps.filter(step => step.action === "assert-color" && (step.property ?? "color") === property);
+      const checks = steps.filter(step => step.action === "assert-color" && step.text && (step.property ?? "color") === property);
       const matching = checks.filter(step => !colors.length || colors.includes(rgbColor(step.expected)));
       const matchingTargets = matching.map(step => JSON.stringify([step.text, step.row]));
       return new Set(matchingTargets).size >= Math.max(targets, colors.length)
@@ -105,8 +152,14 @@ export function browserOutcomes(scenario) {
   const [setup, outcome] = scenario.body.split(/^\s*-\s+\*\*THEN\*\*\s+/im, 2);
   if (!outcome || !browser.test([scenario.requirement, setup.split(/\*\*WHEN\*\*/i).at(-1), outcome].join("\n"))) return [];
   const required = [];
-  const colorClauses = outcome.split("\n").filter(line => renderedColor.test(line)
-    || (/\bcolou?rs?\b/i.test(line) && line.match(literalColor)));
+  const colorClauses = [];
+  for (const line of outcome.split("\n")) {
+    const label = checkControlText(line);
+    if (label) required.push(label);
+    const image = checkImageBackground(line);
+    if (image) required.push(image);
+    else if (renderedColor.test(line) || (/\bcolou?rs?\b/i.test(line) && line.match(literalColor))) colorClauses.push(line);
+  }
   const byProperty = Object.groupBy(colorClauses, line => /\bbackground\b/i.test(line) ? "background-color" : "color");
   for (const [property, clauses] of Object.entries(byProperty)) {
     required.push(checkColors(clauses, property));
