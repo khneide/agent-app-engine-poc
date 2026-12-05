@@ -6,7 +6,11 @@ const exactCount = new RegExp("\\b(?:exactly|only)\\s+" + number + "\\s+(?:`[^`]
 const record = /^(?:records?|items?|entries|entry|results?|matches|rows?)$/i;
 const deletion = /\b(?:delet(?:e|es|ed|ing|ion)\w*|remov(?:e|es|ed|ing|al)\w*)\b/i;
 const confirmation = /\bconfirm(?:s|ed|ing|ation)?\b/i;
-const browser = /\b(?:browser|page|ui|clicks?|row|button)\b/i;
+const activation = /\b(?:click\w*|activat\w*|press\w*|tap(?:s|ped|ping)?|uses?|used|select\w*|chooses?|deletes|deleted|deleting|removes|removed|removing|requests?|attempts?|initiates?)\b/i;
+const cancellation = /\b(?:cancel\w*|dismiss\w*|declin(?:e|es|ed|ing))\b/i;
+const acceptance = /\b(?:accept(?:s|ed|ing|ance)?|confirm(?:s|ed|ing)?)\b/i;
+const removedRecord = /\b(?:row|record|entry) (?:disappears|(?:is )?removed|(?:is )?deleted|no longer (?:appears|exists))\b|\bno longer returns?\b/i;
+const browser = /\b(?:browser|page|ui|clicks?|row|button|controls?|dialog)\b/i;
 const stableId = /\b(?:by|with|stable|distinct|unique|record) (?:its |the |that |a |an )?(?:stable )?(?:record )?ids?\b/i;
 const unchanged = /\b(?:deletes? nothing|no (?:records?|rows?) (?:is |are )?(?:deleted|removed)|every existing (?:record|row) remains|(?:existing|all) (?:records?|rows?) (?:remains?|stays?) (?:intact|unchanged))\b/i;
 const preservingOthers = /\b(?:other|remaining|unselected) (?:records?|rows?)\b|\breturns only\b/i;
@@ -135,9 +139,42 @@ function browserRemovalOutcome({ removed, preserve, ordered }) {
   };
 }
 
-function confirmationOutcome({ list, ordered, cancelName, acceptName }) {
+function confirmationExample({ list, observeMcp, ordered, cancelName, acceptName, cancellationOnly }) {
+  // Illustrate the sequence for a listing seeded with one record.
+  const trigger = { action: "begin-confirmation", name: "Delete", row: { index: 0 } };
+  const response = (response, name) => ({ action: "respond-confirmation", response, ...(name && { name }) });
+  function observe(stage, { pending = false, removed } = {}) {
+    const browserResult = `browser${stage}`;
+    const mcpResult = `mcp${stage}`;
+    const comparisons = removed === undefined ? [] : [
+      { action: "assert-collection-change", before: "browserBefore", after: browserResult, removed,
+        ...(ordered && { ordered }) },
+      ...(observeMcp ? [{ action: "assert-collection-change", before: "mcpBefore", after: mcpResult,
+        path: ["items"], removed, ...(ordered && { ordered }) }] : []),
+    ];
+    return [
+      { action: "snapshot-table", saveAs: browserResult, expectedCount: removed === 1 ? 0 : 1,
+        ...(pending && { path: "/" }) },
+      ...(observeMcp ? [{ action: "call", operation: list ?? "<declared listing tool>", effect: "read",
+        arguments: {}, saveAs: mcpResult }] : []),
+      ...comparisons,
+    ];
+  }
+  return [
+    { action: "open", path: "/" }, ...observe("Before"),
+    trigger, ...observe("Pending", { pending: true, removed: 0 }),
+    response("dismiss", cancelName), ...observe("Cancelled", { removed: 0 }),
+    ...(cancellationOnly ? [] : [trigger, response("accept", acceptName), ...observe("Accepted", { removed: 1 })]),
+  ];
+}
+
+function confirmationOutcome(options) {
+  const { list, observeMcp, ordered, cancelName, acceptName, cancellationOnly } = options;
+  const accepted = cancellationOnly ? "" : ", and exactly one removal after acceptance in the original page";
+  const mcpSurface = observeMcp ? ` and repeat the same observations through ${list ?? "the specified MCP read"}` : "";
   return {
-    description: `use begin-confirmation and respond-confirmation to check the original state, unchanged state while awaiting confirmation and after dismissal, and exactly one removal after acceptance in the browser${list ? ` and through ${list}` : ""}`,
+    description: `use begin-confirmation and respond-confirmation to check the original browser state and unchanged state while awaiting confirmation and after dismissal${accepted}${mcpSurface}`,
+    example: confirmationExample(options),
     covered(steps, baseSteps) {
       const comparisons = changes(steps, baseSteps);
       const confirms = steps.flatMap((step, index) => step.action === "begin-confirmation" ? [{ step, index }] : []);
@@ -145,19 +182,26 @@ function confirmationOutcome({ list, ordered, cancelName, acceptName }) {
         const dismiss = steps.findIndex((step, index) => index > begin && step.action === "respond-confirmation");
         if (steps[dismiss]?.response !== "dismiss" || (cancelName && steps[dismiss].name !== cancelName)) return false;
         const retry = confirms.find(({ index }) => index > dismiss);
-        if (!retry || !isDeepStrictEqual(first, retry.step)) return false;
-        const accept = steps.findIndex((step, index) => index > retry.index && step.action === "respond-confirmation");
-        if (steps[accept]?.response !== "accept" || (acceptName && steps[accept].name !== acceptName)) return false;
+        let accept;
+        if (!cancellationOnly) {
+          if (!retry || !isDeepStrictEqual(first, retry.step)) return false;
+          accept = steps.findIndex((step, index) => index > retry.index && step.action === "respond-confirmation");
+          if (steps[accept]?.response !== "accept" || (acceptName && steps[accept].name !== acceptName)) return false;
+        }
         function verifies(source) {
           return comparisons.some(pending => pending.step.removed === 0 && (!ordered || pending.step.ordered) && source(pending.after.step)
             && pending.before.index < begin && pending.after.index > begin && pending.index < dismiss
-            && comparisons.some(cancelled => cancelled.step.removed === 0 && (!ordered || cancelled.step.ordered) && sameBaseline(pending, cancelled)
-              && cancelled.after.index > dismiss && cancelled.index < retry.index)
-            && comparisons.some(confirmed => confirmed.step.removed === 1 && sameBaseline(pending, confirmed)
+            && comparisons.some(cancelled => cancelled.step.removed === 0 && (!ordered || cancelled.step.ordered)
+              && sameBaseline(pending, cancelled) && cancelled.after.index > dismiss
+              && cancelled.index < (retry?.index ?? steps.length)
+              && (!snapshot(cancelled.after.step) || !cancelled.after.step.path)
+              && mutationsBetween(steps, pending.before.index, cancelled.after.index).length === 0)
+            && (cancellationOnly || comparisons.some(confirmed => confirmed.step.removed === 1 && sameBaseline(pending, confirmed)
               && confirmed.after.index > accept && (!snapshot(confirmed.after.step) || !confirmed.after.step.path)
-              && isDeepStrictEqual(mutationsBetween(steps, pending.before.index, confirmed.after.index).map(item => item.index), [accept])));
+              && (!ordered || confirmed.step.ordered)
+              && isDeepStrictEqual(mutationsBetween(steps, pending.before.index, confirmed.after.index).map(item => item.index), [accept]))));
         }
-        return verifies(snapshot) && (!list || verifies(step => read(step) && step.operation === list));
+        return verifies(snapshot) && (!observeMcp || verifies(step => read(step) && (!list || step.operation === list)));
       });
     },
   };
@@ -181,8 +225,11 @@ export function mutationOutcomes(scenario) {
   const noRemoval = unchanged.test(outcome);
   const missingTarget = /\bnot[-_ ]found\b/i.test(outcome);
   const removing = deletion.test(scenarioAction) && (noRemoval || !missingTarget);
-  const confirms = removing && !missingTarget && browser.test(scenarioAction)
-    && confirmation.test(`${scenarioAction}\n${contract}`);
+  const interaction = `${when}\n${outcome}`;
+  const browserAction = browser.test(scenarioAction)
+    && (activation.test(when) || acceptance.test(when) || cancellation.test(when));
+  const confirms = removing && !missingTarget && browserAction
+    && confirmation.test(`${scenarioAction}\n${contract}\n${outcome}`);
   const mcp = /\b(?:mcp|agent|tool)\b/i.test(scenarioAction) || Boolean(list)
     || /\b(?:returns?|array)\b/i.test(outcome) && /\bMCP\b/i.test(contract);
   const ordered = /\b(?:order|ordered|sort|sorted)\b/i.test(outcome);
@@ -208,8 +255,14 @@ export function mutationOutcomes(scenario) {
     const controls = `${when}\n${contract}`;
     const cancelName = /\b(?:cancel|dismiss) (?:with|using|by clicking) `([^`]+)`/i.exec(controls)?.[1];
     const acceptName = /\b(?:confirm|accept) (?:with|using|by clicking) `([^`]+)`/i.exec(controls)?.[1];
-    required.push(confirmationOutcome({ list, ordered, cancelName, acceptName }));
-  } else if (removing && browser.test(scenarioAction) && (noRemoval || exactlyOneRemoval.test(`${scenario.name}\n${outcome}`)
+    const collection = list ?? listedOperation(setup);
+    const positiveResponse = interaction.replace(/\b(?:without|instead of|before) (?:accepting|confirming)\b/gi, "");
+    const cancellationOnly = cancellation.test(`${scenario.name}\n${interaction}`) && !acceptance.test(positiveResponse)
+      && (noRemoval || !removedRecord.test(outcome));
+    required.push(confirmationOutcome({ list: collection,
+      observeMcp: Boolean(collection) || /\bMCP\b/i.test(`${scenario.name}\n${interaction}`),
+      ordered, cancelName, acceptName, cancellationOnly }));
+  } else if (removing && browserAction && (noRemoval || exactlyOneRemoval.test(`${scenario.name}\n${outcome}`)
       || preservingOthers.test(outcome))) {
     required.push(browserRemovalOutcome({ removed: noRemoval ? 0 : 1,
       preserve: noRemoval || preservingOthers.test(outcome) || /\btwo\b/i.test(setup), ordered }));

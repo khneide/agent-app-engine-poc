@@ -60,11 +60,13 @@ const mcpCheck = {
 const hooks = "pb_hooks/entries.pb.js";
 const plan = () => ({ design: "Store independent entries in PocketBase.", tasks: ["Expose entry operations."] });
 
-async function writePackage(workspace, { removal = "", mode } = {}) {
+async function writePackage(workspace, { removal = "", mode, alsoExposeMcp = false } = {}) {
   const mutation = removal || "app.delete(app.findRecordById('entries', args.id));";
   const browser = Boolean(mode);
-  await workspace.writeSource("pb_hooks/app-surfaces.json", JSON.stringify(browser
-    ? { browser: { path: "/" } } : { mcp: { path: "/mcp" } }));
+  const mcp = !browser || alsoExposeMcp;
+  await workspace.writeSource("pb_hooks/app-surfaces.json", JSON.stringify({
+    ...(browser && { browser: { path: "/" } }), ...(mcp && { mcp: { path: "/mcp" } }),
+  }));
   await workspace.writeSource("pb_migrations/1796169600_create_entries.js", `
     migrate(app => {
       app.save(new Collection({ name: "entries", type: "base", fields: [
@@ -91,7 +93,8 @@ async function writePackage(workspace, { removal = "", mode } = {}) {
   `);
   await workspace.writeSource(hooks, `
     routerAdd("GET", "/healthz", e => e.json(200, { status: "ok" }));
-    ${browser ? browserHooks(mode) : mcpHooks}
+    ${browser ? browserHooks(mode) : ""}
+    ${mcp ? mcpHooks : ""}
   `);
 }
 
@@ -290,4 +293,32 @@ test("browser confirmation guards both negative paths and permits native and in-
       }
     });
   }
+});
+
+test("the worked confirmation example checks a real app's browser and MCP collections at each phase", async t => {
+  const { root, generate } = await generationFixture(t);
+  const specPath = join(root, "spec.md");
+  const submitted = browserSpec
+    .replace("before removing a row and its record.", "before removing a row and its record. The empty listing may omit the table.")
+    .replace("two identical rows named Grey", "one row named Grey")
+    .replace("the first row's", "the row's")
+    .replace("the page has exactly one data row", "the row disappears and `listEntries` no longer returns that record");
+  await writeFile(specPath, submitted);
+  const result = await generate({
+    specPath, runnerPath: undefined, maxRepairs: 0,
+    verificationPlanner: { plan({ scenarios }) {
+      const steps = scenarios[0].confirmationExample.map(step => step.action === "snapshot-table" && step.expectedCount === 0
+        ? { ...step, allowMissing: true } : step);
+      return { status: "planned", checks: [{ scenario: "S1", steps: [seed("seed"), ...steps] }] };
+    } },
+    builder: builder({ mode: "native", alsoExposeMcp: true }),
+  });
+  assert.equal(result.status, "passed", result.message ?? result.verification?.stderr);
+  const [scenario] = result.verification.scenarios;
+  assert.equal(scenario.steps.filter(step => step.target === "listEntries").length, 4);
+  assert.deepEqual(scenario.steps.filter(step => step.action === "assert-collection-change")
+    .map(step => [step.target, step.observed.removed]), [
+    ["browserPending", 0], [["items"], 0], ["browserCancelled", 0], [["items"], 0],
+    ["browserAccepted", 1], [["items"], 1],
+  ]);
 });

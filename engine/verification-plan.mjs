@@ -554,11 +554,12 @@ function plannerScenario({ requirementText, ...scenario }, missing = missingOutc
   const contract = { ...scenario, requirementText };
   const observations = Object.fromEntries(Object.entries(Object.groupBy(missing, outcome => outcome.key))
     .map(([key, items]) => [key, items.map(item => item.description)]));
+  const confirmationExample = missing.find(outcome => outcome.example)?.example;
   const scopedTable = scopedTableOutcome(contract);
   if (scopedTable) (observations.browserObservations ??= []).push(scopedTable.description);
   const notFound = notFoundOutcome(contract);
   if (notFound) observations.mcpObservations = [notFound.description];
-  return { ...scenario, ...observations };
+  return { ...scenario, ...observations, ...(confirmationExample && { confirmationExample }) };
 }
 
 function priorOperations(prior) {
@@ -660,6 +661,22 @@ function correctionTargets(targets, draft, scope, current) {
   return groups;
 }
 
+function preserveEmptyConfirmationSnapshot(scenario, targets) {
+  if (!scenario.confirmationExample) return scenario;
+  const cases = [targets.checks, targets.baseChecks, targets.transitions].flatMap(groups =>
+    groups?.filter(group => group.scenario === scenario.id).flatMap(group => group.entries) ?? []);
+  const previouslyAllowed = cases.some(({ steps, candidateSteps }) => {
+    const actions = steps ?? candidateSteps;
+    if (!Array.isArray(actions)) return false;
+    const accepted = actions.findLastIndex(step => step?.action === "respond-confirmation" && step.response === "accept");
+    return accepted >= 0 && actions.slice(accepted + 1).some(step =>
+      step?.action === "snapshot-table" && step.allowMissing === true && step.expectedCount === 0);
+  });
+  if (!previouslyAllowed) return scenario;
+  return { ...scenario, confirmationExample: scenario.confirmationExample.map(step =>
+    step.action === "snapshot-table" && step.expectedCount === 0 ? { ...step, allowMissing: true } : step) };
+}
+
 function scopedCorrectionInput(input, draft, diagnostics, targets, current, prior, scope) {
   const relatedIds = relatedBaseIds(diagnostics);
   const currentIds = new Set();
@@ -681,13 +698,15 @@ function scopedCorrectionInput(input, draft, diagnostics, targets, current, prio
     }
   }
   const affected = current.scenarios.filter(item => currentIds.has(item.id));
-  const carried = input.base?.scenarios.filter(item => earlierIds.has(item.id)) ?? [];
+  const carried = input.base?.scenarios.filter(item => earlierIds.has(item.id))
+    .map(item => preserveEmptyConfirmationSnapshot(item, requested)) ?? [];
   const names = new Set([...affected, ...earlier].map(item => item.requirement));
   const correction = { mode: "scoped", diagnostics, targets: requested };
   const context = {
     context: current.context,
     requirements: current.requirements.filter(item => names.has(item.name)),
-    scenarios: affected.map(scenario => plannerScenario(scenario, scope.inherited.get(scenario.id)?.missing)),
+    scenarios: affected.map(scenario => preserveEmptyConfirmationSnapshot(
+      plannerScenario(scenario, scope.inherited.get(scenario.id)?.missing), requested)),
     correction,
   };
   if (!input.base) return context;

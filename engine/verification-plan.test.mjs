@@ -1041,6 +1041,8 @@ test("a browser confirmation check must exercise cancellation and read the origi
     [confirmationSteps.filter(step => step !== confirmationSteps[7]), /after dismissal/],
     [confirmationSteps.map(step => step.saveAs === "pending" ? { ...step, path: "/other" } : step), /same collection/],
     [confirmationSteps.map(step => step.saveAs === "pending" ? { ...step, path: undefined } : step), /separate snapshot-table path/],
+    [confirmationSteps.slice(0, 8), /after acceptance/],
+    [confirmationSteps.map(step => step.saveAs === "confirmed" ? { ...step, path: "/" } : step), /original page/],
   ]) {
     await t.test(expected ? String(expected) : "complete ordered actions", async t => {
       const { root } = await fixture(t, browserConfirmationSpec);
@@ -1068,6 +1070,94 @@ test("a browser-only deletion without confirmation still requires independent sn
     if (!correction) return { status: "planned", checks: [{ scenario: "S1", steps: weak }] };
     assert.match(correction.diagnostics[0].message, /save the visible collection before and after/);
     return corrected("checks", { scenario: "S1", steps: [...strong, weak.at(-1)] });
+  } } });
+  assert.equal(result.status, "planned", result.message);
+});
+
+const twoSurfaceConfirmation = browserConfirmationSpec.replace("the row disappears",
+  "the row disappears and `listEntries` no longer returns that record");
+const labelOnly = `#### Scenario: Delete controls show a clear label
+- **GIVEN** the page lists one saved row
+- **WHEN** the user views that row's delete control
+- **THEN** the control displays the visible text \`Delete\`
+`;
+const archivedStyleConfirmation = [
+  seedEntry("seed"), { action: "open", path: "/" },
+  { action: "snapshot-table", path: "/", saveAs: "before", expectedCount: 1 },
+  { ...confirmation, role: "button" },
+  { action: "snapshot-table", path: "/", saveAs: "pending", expectedCount: 1 },
+  respond("dismiss"),
+  { action: "snapshot-table", path: "/", saveAs: "afterDismiss", expectedCount: 1 },
+  { action: "assert-collection-change", before: "before", after: "pending", removed: 0 },
+  { action: "assert-collection-change", before: "before", after: "afterDismiss", removed: 0 },
+  { ...confirmation, role: "button" }, respond("accept"),
+  { action: "snapshot-table", path: "/", saveAs: "afterAccept", allowMissing: true, expectedCount: 0 },
+  { action: "assert-collection-change", before: "before", after: "afterAccept", removed: 1 },
+  readEntries("listed"), { action: "assert-count", result: "listed", path: ["items"], expected: 0 },
+];
+
+test("the confirmation example corrects an archived-style carried check without replacing other checks", async t => {
+  const archive = await legacyRevision(t, twoSurfaceConfirmation, [{ scenario: "S1", steps: archivedStyleConfirmation }]);
+  const revised = twoSurfaceConfirmation.split("#### Scenario:")[0] + labelOnly;
+  const { root } = await fixture(t, revised);
+  const labelSteps = [{ action: "open", path: "/" }, { action: "assert-visible", text: "Delete" }];
+  const upgrade = { scenario: "S1", baseSteps: [seedEntry("seed")], candidateSteps: labelSteps };
+  const earlierCheck = { scenario: "B1", steps: archivedStyleConfirmation };
+  let firstExample, fixedSteps;
+  const result = await deriveVerification({ buildDir: root, base: archive, planner: { plan(input) {
+    assert.equal(input.scenarios[0].confirmationExample, undefined);
+    const { confirmationExample } = input.base.scenarios[0];
+    if (!input.correction) {
+      firstExample = confirmationExample;
+      return { status: "planned", checks: [], transitions: [upgrade], baseChecks: [earlierCheck] };
+    }
+    assert.equal(input.correction.mode, "scoped");
+    assert.deepEqual(input.correction.targets, { baseChecks: [{ scenario: "B1", entries: [earlierCheck] }],
+      baseChanges: [{ scenario: "B1", entries: [] }] });
+    assert.deepEqual(input.correction.diagnostics.map(({ code, scenarioId }) => [code, scenarioId]),
+      [["missing-mutation-assertion", "B1"]]);
+    assert.deepEqual(confirmationExample, firstExample.map(step => step.saveAs === "browserAccepted"
+      ? { ...step, allowMissing: true } : step));
+    assert.deepEqual(confirmationExample.filter(step => step.action === "call").map(step => [step.operation, step.saveAs]), [
+      ["listEntries", "mcpBefore"], ["listEntries", "mcpPending"], ["listEntries", "mcpCancelled"], ["listEntries", "mcpAccepted"],
+    ]);
+    fixedSteps = [archivedStyleConfirmation[0], ...confirmationExample];
+    return corrected("baseChecks", { scenario: "B1", steps: fixedSteps });
+  } } });
+  assert.equal(result.status, "planned", result.message);
+  const frozen = await readFrozenChecks(root, result.checks);
+  assert.deepEqual(frozen.cases.map(item => item.steps ?? item.candidateSteps),
+    [fixedSteps, archivedStyleConfirmation, labelSteps]);
+});
+
+test("the first-build example requires the MCP observations from both negative phases", async t => {
+  for (const missing of [undefined, "mcpPending", "mcpCancelled"]) {
+    await t.test(missing ?? "complete", async t => {
+      const { root } = await fixture(t, twoSurfaceConfirmation);
+      const result = await deriveVerification({ buildDir: root, planner: { plan({ scenarios, correction }) {
+        if (correction) return { status: "corrected" };
+        const steps = scenarios[0].confirmationExample.filter(step => !(missing && step.after === missing));
+        return { status: "planned", checks: [{ scenario: "S1", steps: [seedEntry("seed"), ...steps] }] };
+      } } });
+      assert.equal(result.status, missing ? "failed" : "planned", result.message);
+      if (missing) assert.match(result.message, /repeat the same observations through listEntries/);
+    });
+  }
+});
+
+test("a cancellation-only scenario preserves both collections without accepting the dialog", async t => {
+  const cancelled = twoSurfaceConfirmation
+    .replace("Delete one row", "Cancel deletion of one row")
+    .replace("and confirms", "then dismisses the confirmation without accepting")
+    .replace("the row disappears and `listEntries` no longer returns that record",
+      "no record is removed and `listEntries` still returns the original record");
+  const { root } = await fixture(t, cancelled);
+  const result = await deriveVerification({ buildDir: root, planner: { plan({ scenarios }) {
+    const steps = scenarios[0].confirmationExample;
+    assert.deepEqual(steps.filter(step => step.action === "respond-confirmation").map(step => step.response), ["dismiss"]);
+    assert.deepEqual(steps.filter(step => step.action === "call").map(step => step.saveAs),
+      ["mcpBefore", "mcpPending", "mcpCancelled"]);
+    return { status: "planned", checks: [{ scenario: "S1", steps: [seedEntry("seed"), ...steps] }] };
   } } });
   assert.equal(result.status, "planned", result.message);
 });

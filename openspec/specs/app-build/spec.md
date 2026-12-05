@@ -233,7 +233,7 @@ For recognized unknown-identifier scenarios, the service SHALL check not-found o
 - **THEN** verification reports the mismatch and fails the check
 
 ### Requirement: Observe collection changes in derived checks
-The service SHALL verify recognized exact collection counts and compare observed records before and after a recognized removal. When a stable ID selects a record, checks SHALL compare the removed ID and the retained records. Required browser confirmation SHALL exercise activation, dismissal, and acceptance. Earlier frozen checks SHALL remain executable, and new revisions SHALL supplement missing observations.
+The service SHALL verify recognized exact collection counts and compare observed records before and after a recognized removal. When a stable ID selects a record, checks SHALL compare the removed ID and the retained records. Required browser confirmation SHALL exercise activation and dismissal, and SHALL exercise acceptance unless the scenario only checks cancellation. Earlier frozen checks SHALL remain executable, and new revisions SHALL supplement missing observations.
 
 #### Scenario: A deletion returns success but leaves both duplicates
 - **GIVEN** the scenario creates two records with the same display values and distinct stable IDs
@@ -249,6 +249,21 @@ The service SHALL verify recognized exact collection counts and compare observed
 - **WHEN** activating the delete control or dismissing its confirmation changes the observed collection
 - **THEN** verification reports the change at that stage and rejects the candidate
 - **AND** a passing check observes that accepting the confirmation removes the selected row
+
+#### Scenario: A confirmation check specifies the browser and MCP listing
+- **GIVEN** a scenario requires confirmed removal to affect a browser listing and a specified MCP collection
+- **WHEN** the service requests an initial plan or a scoped correction for the scenario
+- **THEN** it supplies example steps showing independent reads on each surface before activation, while pending, after dismissal, and after acceptance
+- **AND** a plan with only a final MCP read cannot freeze
+
+#### Scenario: A scenario only observes a delete control label
+- **GIVEN** the parent requirement also requires deletion to be confirmed
+- **WHEN** the scenario views the delete control and checks its label
+- **THEN** planning accepts the label assertion without requiring activation of the control
+
+#### Scenario: A scenario only checks cancellation
+- **WHEN** the scenario specifies that dismissing a confirmation preserves the collection
+- **THEN** planning accepts a check that proves preservation while pending and after dismissal on the specified surfaces without accepting the confirmation
 
 #### Scenario: A positional assertion leaves a mutation outcome unchecked
 - **WHEN** a draft checks only a list position after a recognized removal or the continued presence of a single expected record
