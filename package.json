@@ -1,5 +1,5 @@
 {
-  "name": "pocketbase-app-engine",
+  "name": "agent-app-engine-poc",
   "private": true,
   "type": "module",
   "dependencies": {
