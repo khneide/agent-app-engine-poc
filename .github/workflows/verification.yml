@@ -1,0 +1,94 @@
+name: Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS engine and acceptance
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Verify tools and install OpenSpec
+        run: |
+          uname -sm
+          node --version
+          test "$(npm --version)" = 11.12.1
+          python3 --version
+          /usr/bin/sqlite3 --version
+          sqlite_bin="$(mktemp -d)"
+          ln -s /usr/bin/sqlite3 "$sqlite_bin/sqlite3"
+          echo "$sqlite_bin" >> "$GITHUB_PATH"
+          npm install --global @fission-ai/openspec@1.17.0
+          openspec --version
+      - name: Prepare the reference runtime
+        run: examples/workout-tracker/reference/prepare
+      - name: Install engine and acceptance dependencies
+        run: |
+          npm ci
+          npx playwright install --only-shell chromium
+          cd acceptance/workout-tracker
+          npm ci
+          npx playwright install --only-shell chromium
+      - name: Validate specifications and package the client
+        env:
+          OPENSPEC_TELEMETRY: '0'
+        run: |
+          openspec validate app-build --type spec --strict --no-interactive
+          openspec validate establish-reference-package --type change --strict --no-interactive
+          openspec validate prove-package-lifecycle --type change --strict --no-interactive
+          openspec validate generate-app-package --type change --strict --no-interactive
+          openspec validate revise-used-app --type change --strict --no-interactive
+          openspec validate serve-agent-apps --type change --strict --no-interactive
+          (cd examples/workout-tracker && openspec validate workout-tracking --type spec --strict --no-interactive)
+          (cd examples/workout-tracker/revisions/by-exercise && openspec validate workout-tracking --type spec --strict --no-interactive)
+          (cd examples/ink-swatch-log/revisions/family-colors && openspec validate ink-swatch-log --type spec --strict --no-interactive)
+          (cd acceptance/ink-swatch-log/visible-row && openspec validate ink-swatch-log --type spec --strict --no-interactive)
+          python3 clients/chatgpt/test-package-skill.py
+      - name: Check the workout reference and deterministic engine
+        env:
+          OPENSPEC_TELEMETRY: '0'
+        run: |
+          acceptance/workout-tracker/check-with-transport --package "$PWD/examples/workout-tracker/reference"
+          node --test engine/*.test.mjs acceptance/workout-tracker/*.test.mjs
+
+  linux:
+    name: Linux workout reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Prepare the reference runtime
+        run: |
+          uname -sm
+          node --version
+          test "$(npm --version)" = 11.12.1
+          python3 --version
+          examples/workout-tracker/reference/prepare
+      - name: Install acceptance dependencies and Chromium
+        working-directory: acceptance/workout-tracker
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+      - name: Check the workout reference
+        run: acceptance/workout-tracker/check-with-transport --package "$PWD/examples/workout-tracker/reference"
