@@ -16,7 +16,7 @@ For milestone 4, enter one squat working set, one row working set, and one squat
 
 ## Skill references for implementation
 
-The project-local copies live in `.agents/skills/`. Their upstream revisions are pinned below so later builds can identify which instructions they used.
+The project-local copies live in `.agents/skills/`. The table records each upstream revision. The local PocketBase deployment examples generate their example encryption key with OpenSSL.
 
 | Installed skills | Upstream revision |
 | --- | --- |

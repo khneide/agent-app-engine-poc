@@ -50,7 +50,7 @@ The final revision probe specified the week of November 30, 2026, and delegated 
 
 ### App surface requests
 
-In December 4 Hermes swatch session, the user asked to see the Ink Swatch Log. `describe_app` returned an MCP surface and `query_app` returned the live swatches. Hermes wrote a separate HTML showcase. A later request for the URL led it to probe guessed gateway paths. When asked for a browser UI, it proposed another HTML view. Hermes began the app revision after the user explicitly restated that the existing deployment needed the page.
+In the December 4 Hermes swatch session, the user asked to see the Ink Swatch Log. `describe_app` returned an MCP surface and `query_app` returned the live swatches. Hermes wrote a separate HTML showcase. A later request for the URL led it to probe guessed gateway paths. When asked for a browser UI, it proposed another HTML view. Hermes began the app revision after the user explicitly restated that the existing deployment needed the page.
 
 The comparison runner now includes `browser-url`, `headless-show`, and `headless-browser`. It records the exact live description for the browser link, the live exercise list for the chat view, and the accepted build input and live base ID for the revision. Each case starts with the same two saved workouts. The browser revision case ends at submission so its result can be compared with the current deployment and its records.
 
@@ -64,7 +64,7 @@ The `revision` and `headless-browser` cases compare each submitted spec with the
 
 ### Keep browser changes scoped and valid
 
-In December 4 Hermes swatch session, the user requested a listing with each ink name in its family's color. The draft added a twelve-family palette and promised visually distinct colors for arbitrary unrecognized names. Two gateway submissions failed strict OpenSpec validation for a requirement body over 500 characters,.
+In the December 4 Hermes swatch session, the user requested a listing with each ink name in its family's color. The draft added a twelve-family palette and promised visually distinct colors for arbitrary unrecognized names. Two gateway submissions failed strict OpenSpec validation for a requirement body over 500 characters.
 
 The skill's revised example checks that two earlier swatches with the same name appear in separate rows with their own colors. The example passed strict validation, and the browser outcome checks recognized both computed colors and the exact row count. The [validator regression](../../../engine/validate.test.mjs) confirmed that OpenSpec CLI 1.17.0 accepts a 500-character body and that the engine rejects a 501-character body before recording a build.
 
@@ -78,7 +78,7 @@ A disposable Hermes profile loaded the revised skill explicitly and inspected a 
 
 ### Verify the deployed result before reporting it
 
-In December 4 Hermes swatch session, a build passed and was deployed to Ink Swatch Log. Hermes called it fully verified after an HTTP 200, an inline color declaration, and a successful `listSwatches` read of the original blue swatch. After the user asked to add a red swatch with the same name, Hermes read both records and inspected the returned HTML for both rows and inline colors. The transcript contains no browser observation of the computed colors. Earlier, a live empty-list query was rejected before invocation. Hermes corrected the call and got `{"status":"ok","result":{"items":[]}}` before reporting the empty deployment.
+In the December 4 Hermes swatch session, a build passed and was deployed to Ink Swatch Log. Hermes called it fully verified after an HTTP 200, an inline color declaration, and a successful `listSwatches` read of the original blue swatch. After the user asked to add a red swatch with the same name, Hermes read both records and inspected the returned HTML for both rows and inline colors. The transcript contains no browser observation of the computed colors. Earlier, a live empty-list query was rejected before invocation. Hermes corrected the call and got `{"status":"ok","result":{"items":[]}}` before reporting the empty deployment.
 
 A disposable replay deployed copies of the archived base and visual revision. It seeded four fixture records on the base and read the same four after deploying the revision. Chromium showed Aurora Black and Diamant Grey first, followed by separate blue and red Iroshizuku Tsuki-yo rows. The duplicate names rendered in `rgb(30, 58, 138)` and `rgb(158, 43, 37)` respectively. A browser-local CSS override changed the computed blue while the HTML declaration still said `#1e3a8a`. The skill now calls for reporting the build result, the outcomes observed on the deployed revision, and any visual checks blocked by unavailable browser tooling. The replay exercised the observations independently of a model run.
 
