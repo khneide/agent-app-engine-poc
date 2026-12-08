@@ -1,59 +1,93 @@
-# Agent app engine
+# Agent App Engine — local proof of concept
 
-A service an expert agent can use to build a durable app for a user. The consuming agent decides when an app would help and describes the behavior it needs. The build service turns that specification into an independently runnable PocketBase + HTMX app. A user can open the app directly, and an authorized client can call the operations the app exposes.
+A local proof of concept that turns behavior specs into PocketBase + HTMX apps, checks them through a browser and MCP, and deploys tested updates over existing data. The engine runs as a single-user service on your machine.
 
-Milestone 1 established the hand-built workout reference and independent browser and MCP checks. When a copy counted a warm-up as a working set, the runner reported 3 against an expected 2. [Reference clean-checkout results](openspec/changes/establish-reference-package/evidence.md#clean-checkout) · [Warm-up defect results](openspec/changes/establish-reference-package/evidence.md#warm-up-counting-defect)
+In a recorded trial, Hermes submitted a spec for an **Ink Swatch Log**, deployed a generated app, and saved Harbor Teal through MCP. A fresh chat retrieved the record after the engine restarted. An updated app then filtered the same record by color family. The engine stopped an earlier update at verification planning because the draft omitted the upgrade check over existing data. [Creation and write](openspec/changes/serve-agent-apps/evidence.md#live-hermes-creation-and-write) · [Restart, planner correction, and revision](openspec/changes/serve-agent-apps/evidence.md#live-hermes-restart-and-revision)
 
-Milestone 2 proved the local package lifecycle. The engine validates a submitted OpenSpec, verifies a prepared package, and deploys the tested revision with durable data for each app. [Lifecycle clean-checkout results](openspec/changes/prove-package-lifecycle/evidence.md)
+The updated app returned this result for the teal family.
 
-Milestone 3 generated a workout revision that passed the independent browser and MCP checks. Milestone 4 updated that app over existing records and verified the new weekly breakdown and stale update handling. [Generation results](openspec/changes/generate-app-package/evidence.md#mcp-transport-verification) · [Milestone 4 verification](openspec/changes/revise-used-app/evidence.md)
-
-## Project guide
-
-| Document | Use it to answer |
-| --- | --- |
-| [PoC brief](docs/poc.md) | What are we trying to prove, and what would count as success? |
-| [Decision log](docs/decisions.md) | Which choices are settled, proposed for the trial, or deferred? |
-| [Working engine design](docs/engine-design.md) | How would the agent-facing factory work, and which design choices are still open? |
-| [Development process](docs/development.md) | What should we build first, and how will we verify each milestone? |
-| [Engine OpenSpec](openspec/specs/app-build/spec.md) | What behavior does the build service owe its callers? |
-| [Workout app OpenSpec](examples/workout-tracker/openspec/specs/workout-tracking/spec.md) | What does an example caller actually submit? |
-| [Agent instructions](AGENTS.md) | How should a coding agent work in this repository? |
+    {"items":[{"inkName":"Harbor Teal","colorFamily":"teal"}]}
 
 ## Run the workout reference package
 
-From the repository root, prepare the package with Python 3.8+, curl, and access to GitHub. The script selects the macOS or Linux archive for ARM64 or x86-64 and verifies both downloads against pinned SHA-256 digests. [PocketBase release](https://github.com/pocketbase/pocketbase/releases/tag/v0.40.6) · [HTMX release](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
+This hand-built reference runs on macOS or Linux (ARM64 or x86-64). You need Python 3.8+, curl, a browser, and network access to GitHub for the initial downloads. The demo uses no model, API key, or account. To generate a new app after trying it, use macOS with `/usr/bin/sandbox-exec` and a [configured model provider](#generate-and-verify-a-package).
+
+From a checkout of this repository, prepare the reference package. The script verifies both downloads against pinned SHA-256 digests and prints “Prepared PocketBase 0.40.6 and HTMX 4.0.2” with the platform. [PocketBase release](https://github.com/pocketbase/pocketbase/releases/tag/v0.40.6) · [HTMX release](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
 
 ```sh
 package="$PWD/examples/workout-tracker/reference"
 "$package/prepare"
 ```
 
-Once preparation prints `Prepared PocketBase 0.40.6 and HTMX 4.0.2` with your platform, start the app with an empty data directory. Use the same shell and make sure loopback port 8090 is free.
+Keep the following commands in the same shell. Start the app on free loopback port 8090 with disposable data. The readiness check prints `{"status":"ok"}` once migrations have run.
 
 ```sh
 data_dir="$(mktemp -d "${TMPDIR:-/tmp}/workout-data.XXXXXX")"
-"$package/start" --port 8090 --data-dir "$data_dir" &
-app_pid=$!
-curl -fsS --retry 29 --retry-delay 1 --retry-connrefused --retry-max-time 30 http://127.0.0.1:8090/healthz
+base_url=http://127.0.0.1:8090
+start_workout() {
+  "$package/start" --port 8090 --data-dir "$data_dir" &
+  app_pid=$!
+  curl -fsS --retry 29 --retry-delay 1 --retry-connrefused --retry-max-time 30 "$base_url/healthz"
+}
+start_workout
 ```
 
-A successful check returns HTTP 200 with `{"status":"ok"}` after the workout collection migration has run. Startup errors appear in the launching terminal.
+Open the [workout tracker](http://127.0.0.1:8090/) and log these three sets for **2026-12-01**. Choose **Log set** after each entry.
 
-Open the [workout tracker](http://127.0.0.1:8090/) and log a squat working set, a row working set, and a squat warm-up on 2026-12-01. Under **Week starting**, select 2026-11-30 and choose **View week**. The history shows three rows and **Working sets** shows 2. Select 2026-12-07 to see an empty history and a count of 0.
+| Exercise | Repetitions | Set type | Weight |
+| --- | ---: | --- | --- |
+| Squat | 5 | Working | 60 kg |
+| Row | 8 | Working | 30 kg |
+| Squat | 10 | Warm-up | Leave blank |
 
-Enter a weight for any set and choose **lb** or **kg**. Leave the field blank when you only want to record repetitions. History shows a dash for sets without a recorded weight, including sets saved before weight tracking was added.
+Under **Week starting**, select **2026-11-30** and choose **View week**. The history shows three rows and **Working sets** shows **2**. The week of **2026-12-07** is empty and shows **0**.
 
-Connect a Streamable HTTP MCP client to `http://127.0.0.1:8090/mcp`. Initialize the connection, discover `weeklyTotals`, then call it with `{"weekStarting":"2026-11-30"}`. Its `structuredContent` is `{"workingSets":2}`. The operation accepts a Monday calendar date. [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+Check the same total over MCP. These commands initialize a Streamable HTTP client, discover `weeklyTotals`, and call it for the week you just viewed. The last response includes `structuredContent` with `{"workingSets":2}`.
 
-Stop the package before starting it again on the same port.
+```sh
+workout_mcp() {
+  curl -fsS "$base_url/mcp" \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -H 'MCP-Protocol-Version: 2025-11-25' \
+    --data-binary "$1"
+}
+workout_mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"workout-demo","version":"1"}}}'
+workout_mcp '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+workout_mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+workout_mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"weeklyTotals","arguments":{"weekStarting":"2026-11-30"}}}'
+```
+
+Stop the app and start it again with the same data directory.
+
+```sh
+kill -TERM "$app_pid"
+wait "$app_pid"
+start_workout
+```
+
+Reload the browser and select **2026-11-30** again. The same three rows and their weights are present. Repeat the last MCP command and confirm the working-set total is still **2**. When finished, stop the app to release port 8090.
 
 ```sh
 kill -TERM "$app_pid"
 wait "$app_pid"
 ```
 
-Repeat the start and readiness commands with the same `data_dir` to reopen the database. The three sets, their weights, and both weekly totals persist.
+Keep the data directory to reopen the demo later, or remove that disposable directory after shutdown.
+
+## Project guide
+
+The submitted workout spec, the independent runner, and the engine deployment code are separate. The runner caught a broken package reporting three working sets when one of the three rows was a warm-up. [Submitted workout spec](examples/workout-tracker/openspec/specs/workout-tracking/spec.md) · [Independent acceptance runner](acceptance/workout-tracker/) · [Deployment implementation](engine/deploy.mjs) · [Warm-up defect](openspec/changes/establish-reference-package/evidence.md#warm-up-counting-defect)
+
+| Document | Use it to answer |
+| --- | --- |
+| [PoC brief](docs/poc.md) | What is the experiment trying to prove? |
+| [Decision log](docs/decisions.md) | Which choices are settled, proposed, or deferred? |
+| [Engine design](docs/engine-design.md) | How does the agent-facing service fit together? |
+| [Development process](docs/development.md) | How were the milestones verified? |
+| [Engine OpenSpec](openspec/specs/app-build/spec.md) | What behavior does the service owe its callers? |
+| [Agent instructions](AGENTS.md) | How should a coding agent work in this repository? |
+| [MIT license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md) | How can I reuse the source and vendored skills? |
 
 ## Check a workout package
 
@@ -167,7 +201,9 @@ If the recorded revision is still the base, the command restores the backup and 
 
 Generation requires macOS with `/usr/bin/sandbox-exec`, Node.js 22.13+ with npm, the OpenSpec CLI on `PATH`, Python 3.8+, and writable temporary storage. Install the browser and MCP dependencies under [Check a workout package](#check-a-workout-package), then run `npm ci` at the repository root. The engine downloads the pinned PocketBase and HTMX releases with curl and verifies their SHA-256 digests. For an offline runtime install, set `APP_ENGINE_RUNTIME_ASSETS` to a directory containing the pinned PocketBase archive for your platform and the pinned `htmx.min.js`. See the exact filenames and hashes in the [runtime pins](engine/package-assets/pins.json) and [release preparation script](engine/package-assets/prepare.py).
 
-Run the deterministic suite after also preparing the workout reference. This suite uses scripted builder outputs and exercises real candidate startup, browser and MCP checks, bounded repair, and deployment. It needs no model service or credentials.
+For the macOS deterministic checks, use Node.js 24.15.0 with npm 11.12.1 and OpenSpec 1.17.0. Use the native SQLite CLI with JSON support (for example, `/usr/bin/sqlite3`). Prepare the workout reference, install the acceptance dependencies and their Chromium shell, and run `npm ci` and `npx playwright install --only-shell chromium` at the repository root. Run the [specification validations](#validate-the-specifications) and `python3 clients/chatgpt/test-package-skill.py` for the three client packaging checks.
+
+Run the deterministic suite from the repository root. This suite uses scripted builder outputs and exercises real candidate startup, browser and MCP checks, bounded repair, and deployment. It needs no model service or credentials.
 
 ```sh
 node --test engine/*.test.mjs acceptance/workout-tracker/*.test.mjs
@@ -191,7 +227,7 @@ The engine also accepts `APP_ENGINE_PROVIDER=openai`, a model with tool support 
 
 Use the optional settings in [.env.example](.env.example) to control reasoning effort, sampling, output length, and planning, implementation, and repair limits. `APP_ENGINE_MODEL_EXTRA_BODY` accepts a JSON object with provider-specific generation options. Review that value when selecting a different provider.
 
-To try a different effort for repairs, prefix the generation command below with `APP_ENGINE_REPAIR_REASONING_EFFORT=medium`. For a service run, set that variable in its ignored environment file before starting it. A missing or empty setting makes repairs inherit `APP_ENGINE_MODEL_REASONING_EFFORT` or the provider default. Use an effort supported by the configured model. [Matched repair replay](openspec/changes/serve-agent-apps/repair-benchmark.md)
+To try a different effort for repairs, prefix the generation command below with `APP_ENGINE_REPAIR_REASONING_EFFORT=medium`. For a service run, set that variable in its ignored environment file before starting it. A missing or empty setting makes repairs inherit `APP_ENGINE_MODEL_REASONING_EFFORT` or the provider default. Use an effort supported by the configured model. [Maintainer repair benchmark with historical inputs](openspec/changes/serve-agent-apps/repair-benchmark.md)
 
 For oMLX, the engine requests up to 32,768 output tokens per model call, shared between reasoning and the response. The Qwen example uses high effort and leaves the thinking budget to the model. Each call can run for up to one hour. Planning and repair each allow 90 minutes, and implementation allows two hours. To override these deadlines, set the corresponding timeout variables in the engine environment and restart the service.
 
@@ -249,9 +285,9 @@ Deploy the base to a fresh app ID and [log the three workout sets](#run-the-work
 
 The upgraded app shows the same history, weights and total. The new table lists one working set each for squat and row. Call `weeklyTotals` over MCP for 2026-11-30 and check `structuredContent` for `{"workingSets":2,"workingSetsByExercise":{"squat":1,"row":1}}`. While the update is serving, repeat the conditional deployment with the old base and confirm the conflict names the running revision. Restart with ordinary deployment of the new revision and check the history and breakdown again.
 
-### Reproduce the Ink Swatch Log color fix
+### Maintainer replay of the Ink Swatch Log color fix
 
-Use the [generation prerequisites](#generate-and-verify-a-package), Chromium from `npx playwright install --only-shell chromium`, and `sqlite3` with JSON support. The scripted revision uses the archived passing package and source from the December 3 Hermes hand test. No model provider is needed.
+Use the [generation prerequisites](#generate-and-verify-a-package), Chromium from `npx playwright install --only-shell chromium`, and `sqlite3` with JSON support. This maintainer experiment requires the archived passing package and source from the December 3 Hermes hand test. No model provider is needed.
 
 From the repository root, set `archived_state` to the state directory holding that build and `base_id` to the build ID from the private archive. Copy its build artifacts into a fresh state directory and run the revision. The runner creates its own disposable swatches.
 
